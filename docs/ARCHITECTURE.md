@@ -156,10 +156,16 @@ stateDiagram-v2
 
 ---
 
-### 5.2 系统健康检查
+### 5.2 系统健康检查、运行态模型配置与真库实证指标
 
 - **`GET /api/health`**
   - 响应 `data`：`{ service, timestamp, postgres: { status, pgvectorEnabled, kgTableCount }, neo4j: { status, uri, database }, agentScope: { framework, configuredMode, activeProvider, embeddingDimensions, registeredProbeTools, verifiedClasses } }`
+- **`GET /api/system/llm-config`**
+  - 获取运行态模型配置（绝不回传明文 Key）：`{ configuredMode, effectiveMode: "real"|"mock", provider, configuredProvider, hasApiKey, apiKeyMasked, baseUrl, model, embeddingModel, embeddingDimensions }`
+- **`PUT /api/system/llm-config`**
+  - 运行态热切模型配置（仅存内存，不写磁盘）：请求 `{ mode?: "auto"|"real"|"mock", provider?: "dashscope"|"openai", apiKey?, baseUrl?, model?, embeddingModel? }`，返回更新后的脱敏配置
+- **`GET /api/system/metrics?projectId={id}`**
+  - 真库实证指标：`{ timestamp, projectId, neo4j: { status, storeType, uri, database, browserUrl: "http://localhost:7474", nodeCount, edgeCount, constraintCount, indexCount }, pgvector: { status, pgvectorEnabled, documentCount, chunkCount, vectorizedChunkCount, embeddingDimensions: 1024, hnswIndexName }, llm }`
 
 ---
 
@@ -207,9 +213,10 @@ stateDiagram-v2
 
 | 方法与路径 | 说明 | 请求体 | 响应 `data` |
 | --- | --- | --- | --- |
+| `GET /api/projects/{projectId}/runs` | 查询项目历史构建任务列表 | 无 | `WorkflowRunVO[]` |
 | `POST /api/projects/{projectId}/runs` | 创建并启动构建任务（进入 `ANALYZING_SCHEMA` → 自动挂起 `WAITING_SCHEMA_APPROVAL`） | `{ documentIds: number[], userGoal?: string }` | `WorkflowRunVO` |
 | `GET /api/runs/{runId}` | 查询任务全态（含状态、阶段、进度、Schema 草稿、warnings、预览统计、导入结果、历史轨迹） | 无 | `WorkflowRunDetailVO` |
-| `GET /api/runs/{runId}/events` | **SSE 实时事件流**（`text/event-stream`，建立连接后先补发历史 trace 再持续推送增量事件） | 无 | SSE Stream |
+| `GET /api/runs/{runId}/events` | **SSE 实时事件流**（`text/event-stream`，支持 `?lastTraceId=` 断线重连回放历史 trace 再持续推送增量事件） | 无 | SSE Stream |
 
 **SSE 事件类型与统一载荷**：
 事件名（`event:`）取以下 6 类之一，载荷（`data:`）为 JSON：
@@ -324,10 +331,12 @@ stateDiagram-v2
     { "documentId": 2, "filename": "02-星海储能集群运维与故障处置规程.md", "chunkId": 12, "pageStart": 1, "lineStart": 48, "lineEnd": 59, "score": 0.89, "snippet": "..." }
   ],
   "graphPaths": [
-    { "pathText": "(PCS直流侧过压脱网)-[AFFECTS]->(PCS-A1双向储能变流器)-[DEPLOYED_IN]->(星海一号磷酸铁锂储能站)-[CONNECTS_TO]->(星海110kV中心变电站)", "nodeIds": ["n1","n2","n3","n4"], "edgeIds": ["e1","e2","e3"] }
+    { "pathText": "(FaultScenario:PCS 直流侧过压脱网)-[AFFECTS]->(Equipment:PCS-A1 双向储能变流器)-[DEPLOYED_IN]->(StorageStation:星海一号磷酸铁锂储能站)-[CONNECTS_TO]->(Substation:星海 110kV 中心变电站)", "nodeIds": ["..."], "edgeIds": ["..."], "nodeKeys": ["..."], "edgeKeys": ["..."], "hops": 3 }
   ],
-  "highlightNodeIds": ["n1", "n2", "n3", "n4", "n5"],
-  "highlightEdgeIds": ["e1", "e2", "e3", "e4"],
+  "highlightedNodeKeys": ["FaultScenario::PCS 直流侧过压脱网", "Equipment::PCS-A1 双向储能变流器"],
+  "highlightedEdgeKeys": ["FaultScenario::PCS 直流侧过压脱网|AFFECTS|Equipment::PCS-A1 双向储能变流器"],
+  "highlightNodeIds": ["FaultScenario::PCS 直流侧过压脱网", "Equipment::PCS-A1 双向储能变流器"],
+  "highlightEdgeIds": ["FaultScenario::PCS 直流侧过压脱网|AFFECTS|Equipment::PCS-A1 双向储能变流器"],
   "agentSteps": [
     { "step": 1, "tool": "vector_search_chunks", "summary": "召回 4 条相关运维规程与白皮书切片" },
     { "step": 2, "tool": "graph_multi_hop_search", "summary": "从 PCS-A1 扩展 2 跳找到储能站、变电站、预案 EP-01 与检修专班负责人周明哲" }
@@ -339,13 +348,13 @@ stateDiagram-v2
 
 ### 5.9 MCP 工具端点
 
-- **`GET /api/mcp/tools`**：列出可供外部 MCP Client / Agent 调用的图谱与检索工具清单（含 JSON Schema）：
-  - `kg_list_projects`
-  - `kg_graph_overview`
-  - `kg_graph_expand`
-  - `kg_vector_search`
+- **`GET /api/mcp/tools`**：列出可供外部 MCP Client / Agent 调用的标准 MCP 工具清单（含 `inputSchema`）：
+  - `kg_get_schema`
+  - `kg_search_subgraph`
   - `kg_hybrid_qa`
-- **`POST /api/mcp/call`**：请求 `{ "name": "kg_hybrid_qa", "arguments": { "projectId": 1, "question": "..." } }`，返回统一 `ApiResponse<{ toolName, content, isError }>`。
+  - `kg_vector_search`
+  - `kg_list_projects`
+- **`POST /api/mcp/call`**：请求 `{ "name": "kg_hybrid_qa", "arguments": { "projectId": 1, "question": "..." } }`，返回统一 `ApiResponse<{ toolName, isError, content: [{ type: "text", text }], data }>`。
 
 ---
 
