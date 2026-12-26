@@ -1,14 +1,23 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+import {
+  InfoFilled,
+  WarningFilled,
+  CircleCloseFilled,
+  SuccessFilled
+} from '@element-plus/icons-vue'
+
 export interface StatusBannerProps {
   tone?: 'info' | 'warning' | 'danger' | 'success'
-  statusText: string
-  reasonText: string
-  nextStepText: string
+  message?: string
+  statusText?: string
+  reasonText?: string
+  nextStepText?: string
   actionLabel?: string
   compact?: boolean
 }
 
-withDefaults(defineProps<StatusBannerProps>(), {
+const props = withDefaults(defineProps<StatusBannerProps>(), {
   tone: 'info',
   compact: false
 })
@@ -16,29 +25,35 @@ withDefaults(defineProps<StatusBannerProps>(), {
 const emit = defineEmits<{
   action: []
 }>()
+
+const displayMessage = computed(() => {
+  if (props.message) return props.message
+  const parts = [props.statusText, props.reasonText, props.nextStepText]
+    .map((s) => s?.trim())
+    .filter((s): s is string => Boolean(s))
+  return parts.join('，')
+})
+
+const iconComp = computed(() => {
+  if (props.tone === 'warning') return WarningFilled
+  if (props.tone === 'danger') return CircleCloseFilled
+  if (props.tone === 'success') return SuccessFilled
+  return InfoFilled
+})
 </script>
 
 <template>
   <div class="status-banner" :class="[`tone-${tone}`, { compact }]">
-    <div class="status-items">
-      <div class="status-item">
-        <span class="tag">📍 当前状态</span>
-        <span class="text strong">{{ statusText }}</span>
-      </div>
-      <div class="status-item">
-        <span class="tag">🔍 原因</span>
-        <span class="text">{{ reasonText }}</span>
-      </div>
-      <div class="status-item">
-        <span class="tag">🧭 下一步</span>
-        <span class="text">{{ nextStepText }}</span>
-      </div>
+    <div class="banner-left">
+      <el-icon class="banner-icon"><component :is="iconComp" /></el-icon>
+      <span class="banner-text">{{ displayMessage }}</span>
     </div>
     <div v-if="actionLabel || $slots.actions" class="status-actions">
       <slot name="actions">
         <el-button
           size="small"
           :type="tone === 'danger' ? 'danger' : tone === 'warning' ? 'warning' : 'primary'"
+          plain
           @click="emit('action')"
         >
           {{ actionLabel }}
@@ -53,8 +68,8 @@ const emit = defineEmits<{
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 10px 14px;
+  gap: 14px;
+  padding: 9px 14px;
   border-radius: 10px;
   border: 1px solid var(--kg-border);
   background: #ffffff;
@@ -63,14 +78,14 @@ const emit = defineEmits<{
 }
 
 .status-banner.compact {
-  padding: 8px 12px;
-  font-size: 12px;
+  padding: 7px 12px;
+  font-size: 12.5px;
 }
 
 .tone-info {
   background: #eff6ff;
-  border-color: #bfdbfe;
-  color: #1e3a8a;
+  border-color: #dbeafe;
+  color: #1e40af;
 }
 
 .tone-warning {
@@ -87,33 +102,25 @@ const emit = defineEmits<{
 
 .tone-success {
   background: #ecfdf5;
-  border-color: #a7f3d0;
+  border-color: #bbf7d0;
   color: #065f46;
 }
 
-.status-items {
+.banner-left {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 8px 18px;
-  flex: 1;
+  gap: 8px;
   min-width: 0;
+  flex: 1;
 }
 
-.status-item {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
+.banner-icon {
+  font-size: 15px;
+  flex-shrink: 0;
 }
 
-.tag {
-  font-weight: 600;
-  opacity: 0.9;
-  white-space: nowrap;
-}
-
-.text.strong {
-  font-weight: 600;
+.banner-text {
+  font-weight: 500;
 }
 
 .status-actions {

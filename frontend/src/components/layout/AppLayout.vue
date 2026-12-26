@@ -4,36 +4,22 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Plus,
   Delete,
-  Cpu,
-  Connection,
-  Operation,
-  Check
+  Clock,
+  Check,
+  ArrowDown,
+  Loading
 } from '@element-plus/icons-vue'
 import { useWorkbenchStore } from '@/stores/useWorkbenchStore'
-import MetricsPopover from '@/components/layout/MetricsPopover.vue'
-import LlmConfigDialog from '@/components/layout/LlmConfigDialog.vue'
-import McpDebugDrawer from '@/components/layout/McpDebugDrawer.vue'
+import SystemStatusDrawer from '@/components/layout/SystemStatusDrawer.vue'
 import AgentTraceDrawer from '@/components/layout/AgentTraceDrawer.vue'
 import StatusBanner from '@/components/common/StatusBanner.vue'
 import type { WorkbenchStep } from '@/types/kg'
 
 const store = useWorkbenchStore()
 
-const llmDialogOpen = ref(false)
-const mcpDrawerOpen = ref(false)
+const systemDrawerOpen = ref(false)
 const createProjectOpen = ref(false)
 const creatingProject = ref(false)
-const metricsPopoverRef = ref<{ close: () => void } | null>(null)
-
-function openLlmDialog() {
-  metricsPopoverRef.value?.close()
-  llmDialogOpen.value = true
-}
-
-function openMcpDrawer() {
-  metricsPopoverRef.value?.close()
-  mcpDrawerOpen.value = true
-}
 
 const projectForm = reactive({
   name: '',
@@ -43,56 +29,73 @@ const projectForm = reactive({
 
 const steps: Array<{
   step: WorkbenchStep
-  num: string
+  num: number
   title: string
-  badge?: string
 }> = [
-  { step: 1, num: '①', title: '文档接入' },
-  { step: 2, num: '②', title: 'Schema 建模', badge: '断点1' },
-  { step: 3, num: '③', title: '抽取核对', badge: '断点2' },
-  { step: 4, num: '④', title: '探索与问答' }
+  { step: 1, num: 1, title: '导入文档' },
+  { step: 2, num: 2, title: '确认结构' },
+  { step: 3, num: 3, title: '核对数据' },
+  { step: 4, num: 4, title: '探索与问答' }
 ]
 
-const llmBadgeLabel = computed(() => {
-  if (!store.llmConfig) return '模型未检测'
-  if (store.llmConfig.effectiveMode === 'real') {
-    return `真模型 · ${store.llmConfig.model || store.llmConfig.provider}`
-  }
-  return 'Mock 演示模式'
+const serviceReady = computed(() => {
+  if (!store.metrics) return false
+  return Boolean(store.metrics.neo4j?.connected && store.metrics.pgvector?.connected)
 })
 
-const bannerConfig = computed(() => {
+const hasTraces = computed(() => store.traces.length > 0 || Boolean(store.activeRun))
+
+const summaryCapsuleText = computed(() => {
+  const run = store.activeRun
+  if (!run) return ''
+  if (run.status === 'COMPLETED') {
+    return `已完成 · 共 ${store.completedStageCount} 阶段`
+  }
+  if (run.status === 'WAITING_SCHEMA_APPROVAL') {
+    return '待确认结构 · 可查看分析过程'
+  }
+  if (run.status === 'WAITING_DATA_REVIEW') {
+    return '待核对数据 · 可查看抽取过程'
+  }
+  if (run.status === 'FAILED') {
+    return '执行异常 · 查看错误记录'
+  }
+  return ''
+})
+
+const showCompactSummary = computed(() => {
+  return Boolean(
+    !store.isRunningStage &&
+      store.activeRun &&
+      summaryCapsuleText.value &&
+      store.activeStep !== 1
+  )
+})
+
+const globalBanner = computed(() => {
   const run = store.activeRun
   if (!run) return null
   if (run.status === 'FAILED') {
     return {
       tone: 'danger' as const,
-      statusText: '构建流水线执行失败',
-      reasonText: run.errorMessage || '后端任务执行过程中遇到异常，详情见右侧 Agent 轨迹',
-      nextStepText: '请检查模型配置或后端日志，修复后可重新发起当前步骤',
-      actionLabel: '查看 Agent 轨迹',
-      onAction: () => {
-        if (!store.traceDrawerOpen) store.toggleTraceDrawer()
-      }
+      message: `构建任务执行异常：${run.errorMessage || '请打开运行记录排查原因后重试。'}`,
+      actionLabel: '查看运行记录',
+      onAction: () => store.openTraceDrawer()
     }
   }
   if (run.status === 'WAITING_SCHEMA_APPROVAL' && store.activeStep !== 2) {
     return {
       tone: 'warning' as const,
-      statusText: '断点 1 挂起：等待确认 Schema 本体草稿',
-      reasonText: 'SchemaDiscoveryAgent 已从选中文档提炼出实体、主键与关系结构，发布前需人工把关',
-      nextStepText: '点击前往 Step 2 核对并发布 Schema 约束到 Neo4j',
-      actionLabel: '前往断点 1 审批',
+      message: '文档结构已梳理完毕，请前往「确认结构」审核实体与关系后再开始抽取。',
+      actionLabel: '前往确认结构',
       onAction: () => store.setStep(2)
     }
   }
   if (run.status === 'WAITING_DATA_REVIEW' && store.activeStep !== 3) {
     return {
       tone: 'warning' as const,
-      statusText: '断点 2 挂起：等待核对候选实体与冲突',
-      reasonText: 'QualityCriticAgent 已完成多口径冲突检测与缺失端点排查，需清零阻断项后再入图',
-      nextStepText: '点击前往 Step 3 质量核对台完成裁决并幂等写入 Neo4j',
-      actionLabel: '前往断点 2 核对',
+      message: '数据抽取与冲突检查已完成，请前往「核对数据」处理待确认项后写入图谱。',
+      actionLabel: '前往核对数据',
       onAction: () => store.setStep(3)
     }
   }
@@ -116,7 +119,7 @@ async function handleCreateProject() {
       description: projectForm.description.trim() || undefined,
       graphStoreType: 'NEO4J'
     })
-    ElMessage.success(`项目「${projectForm.name.trim()}」已创建并切换`)
+    ElMessage.success(`已创建并切换到「${projectForm.name.trim()}」`)
     projectForm.name = ''
     projectForm.description = ''
     createProjectOpen.value = false
@@ -132,8 +135,8 @@ async function handleDeleteCurrentProject() {
   if (!proj) return
   try {
     await ElMessageBox.confirm(
-      `确定删除项目「${proj.name}」吗？该操作将级联清理 PostgreSQL 文档切片与 Neo4j 中该项目的所有图谱数据，无法恢复。`,
-      '危险操作确认',
+      `确定删除项目「${proj.name}」吗？该操作会同步清理该项目的文档分段与图谱数据，且无法恢复。`,
+      '确认删除项目',
       {
         type: 'warning',
         confirmButtonText: '确认删除',
@@ -153,153 +156,176 @@ async function handleDeleteCurrentProject() {
 
 <template>
   <div class="app-shell">
-    <!-- 56px Sticky Topbar -->
+    <!-- 56px Minimalist Topbar (Zero Overlap at 1280px & 1440px) -->
     <header class="topbar">
       <div class="topbar-left">
         <div class="brand" @click="store.setStep(1)">
           <div class="brand-logo">KG</div>
-          <div class="brand-text">
-            <div class="brand-title">KG Auto-Builder</div>
-            <div class="brand-sub">通用知识图谱自动构建 Agent</div>
-          </div>
+          <span class="brand-title">KG Builder</span>
         </div>
 
-        <div class="divider" />
+        <div class="v-divider" />
 
-        <div class="project-switcher">
-          <el-select
-            :model-value="store.activeProjectId ?? undefined"
-            placeholder="选择图谱项目"
-            size="default"
-            style="width: 196px"
-            @change="handleSelectProject"
+        <el-select
+          :model-value="store.activeProjectId ?? undefined"
+          placeholder="选择项目"
+          size="default"
+          class="project-select"
+          @change="handleSelectProject"
+        >
+          <el-option
+            v-for="p in store.projects"
+            :key="p.id"
+            :label="p.name"
+            :value="p.id"
           >
-            <el-option
-              v-for="p in store.projects"
-              :key="p.id"
-              :label="p.name"
-              :value="p.id"
-            >
-              <div class="proj-opt">
-                <span>{{ p.name }}</span>
-                <span v-if="p.domain" class="proj-domain">{{ p.domain }}</span>
-              </div>
-            </el-option>
-          </el-select>
-          <el-button
-            :icon="Plus"
-            size="default"
-            title="新建图谱项目"
-            @click="createProjectOpen = true"
-          />
-          <el-button
-            v-if="store.activeProject"
-            :icon="Delete"
-            size="default"
-            title="删除当前项目"
-            @click="handleDeleteCurrentProject"
-          />
-        </div>
+            <div class="proj-opt">
+              <span class="proj-opt-name">{{ p.name }}</span>
+              <span v-if="p.documentCount !== undefined" class="proj-opt-meta">
+                {{ p.documentCount }} 篇
+              </span>
+            </div>
+          </el-option>
+
+          <template #footer>
+            <div class="proj-dropdown-footer">
+              <button
+                type="button"
+                class="footer-act primary"
+                @click="createProjectOpen = true"
+              >
+                <el-icon><Plus /></el-icon>
+                <span>新建项目</span>
+              </button>
+              <button
+                v-if="store.activeProject"
+                type="button"
+                class="footer-act danger"
+                @click="handleDeleteCurrentProject"
+              >
+                <el-icon><Delete /></el-icon>
+                <span>删除当前项目</span>
+              </button>
+            </div>
+          </template>
+        </el-select>
       </div>
 
-      <!-- 4-Step Horizontal Progress Stepper -->
-      <nav class="stepper" aria-label="构建流程步骤">
+      <!-- Center: Clean 4-Step Progress Stepper -->
+      <nav class="stepper" aria-label="构建流程">
         <template v-for="(s, idx) in steps" :key="s.step">
           <button
             type="button"
-            class="step-pill"
+            class="step-item"
             :class="[
               `is-${store.stepStatus(s.step)}`,
               { current: store.activeStep === s.step }
             ]"
             @click="store.setStep(s.step)"
           >
-            <span class="step-num">
-              <el-icon v-if="store.stepStatus(s.step) === 'completed'"><Check /></el-icon>
+            <span class="step-index">
+              <el-icon v-if="store.stepStatus(s.step) === 'completed' && store.activeStep !== s.step">
+                <Check />
+              </el-icon>
               <template v-else>{{ s.num }}</template>
             </span>
-            <span class="step-title">{{ s.title }}</span>
-            <span v-if="s.badge" class="step-bp-tag">
-              <span
-                v-if="store.stepStatus(s.step) === 'waiting'"
-                class="kg-pulse-dot"
-                style="width: 6px; height: 6px"
-              />
-              {{ s.badge }}
-            </span>
+            <span class="step-label">{{ s.title }}</span>
+            <span
+              v-if="store.stepStatus(s.step) === 'waiting'"
+              class="kg-pulse-dot step-wait-dot"
+              title="等待人工确认"
+            />
           </button>
-          <span v-if="idx < steps.length - 1" class="step-arrow">›</span>
+          <span v-if="idx < steps.length - 1" class="step-sep" aria-hidden="true" />
         </template>
       </nav>
 
-      <!-- Right Action Controls -->
+      <!-- Right: 2 Compact Light Controls -->
       <div class="topbar-right">
-        <MetricsPopover ref="metricsPopoverRef" />
-
         <button
           type="button"
-          class="action-chip"
-          :class="{ real: store.llmConfig?.effectiveMode === 'real' }"
-          title="查看或热切换运行态大模型"
-          @click="openLlmDialog"
+          class="status-chip"
+          :class="{ ready: serviceReady }"
+          title="查看双库实证、模型配置与 MCP 调试"
+          @click="systemDrawerOpen = true"
         >
-          <el-icon><Cpu /></el-icon>
-          <span>{{ llmBadgeLabel }}</span>
+          <span class="status-dot" />
+          <span>{{ serviceReady ? '服务就绪' : '服务检查' }}</span>
         </button>
 
         <button
           type="button"
-          class="action-chip"
-          title="打开 MCP 协议工具调试抽屉"
-          @click="openMcpDrawer"
-        >
-          <el-icon><Connection /></el-icon>
-          <span>MCP 调试</span>
-        </button>
-
-        <button
-          type="button"
-          class="action-chip"
-          :class="{ active: store.traceDrawerOpen }"
-          title="展开/收起右侧 Agent 实时思维流"
+          class="trace-icon-btn"
+          :class="{ active: store.traceDrawerOpen, hasData: hasTraces }"
+          title="查看运行记录与执行过程"
           @click="store.toggleTraceDrawer()"
         >
-          <el-icon><Operation /></el-icon>
-          <span>Agent 轨迹</span>
-          <span v-if="store.traces.length > 0" class="trace-count kg-mono">
-            {{ store.traces.length }}
-          </span>
+          <el-icon><Clock /></el-icon>
+          <span class="trace-btn-text">运行记录</span>
+          <span v-if="store.isRunningStage" class="running-dot" />
         </button>
       </div>
     </header>
 
-    <!-- Global Breakpoint / Error Banner -->
-    <div v-if="bannerConfig" class="global-banner-wrap">
+    <!-- Single-Sentence Global Alert Banner (only on failure or pending approval on another step) -->
+    <div v-if="globalBanner" class="global-banner-wrap">
       <StatusBanner
-        :tone="bannerConfig.tone"
-        :status-text="bannerConfig.statusText"
-        :reason-text="bannerConfig.reasonText"
-        :next-step-text="bannerConfig.nextStepText"
-        :action-label="bannerConfig.actionLabel"
+        :tone="globalBanner.tone"
+        :message="globalBanner.message"
+        :action-label="globalBanner.actionLabel"
         compact
-        @action="bannerConfig.onAction"
+        @action="globalBanner.onAction"
       />
     </div>
 
-    <!-- Main Content + Collapsible Trace Drawer -->
-    <div class="workspace-body">
-      <main class="main-stage">
-        <slot />
-      </main>
-      <AgentTraceDrawer v-show="store.traceDrawerOpen" />
+    <!-- Running Progress Strip OR Compact Summary Capsule -->
+    <div v-if="store.isRunningStage" class="floating-run-bar">
+      <div class="run-bar-inner">
+        <el-icon class="is-loading spin-icon"><Loading /></el-icon>
+        <span class="run-stage-text">正在{{ store.currentStageLabel }}</span>
+        <div class="run-progress-track">
+          <div
+            class="run-progress-fill"
+            :style="{ width: `${Math.max(12, store.activeRun?.progress ?? 35)}%` }"
+          />
+        </div>
+        <span class="run-pct kg-mono">{{ store.activeRun?.progress ?? 35 }}%</span>
+        <button type="button" class="run-link-btn" @click="store.openTraceDrawer()">
+          查看过程
+        </button>
+      </div>
     </div>
 
-    <!-- Dialogs & Drawers -->
-    <LlmConfigDialog v-model="llmDialogOpen" />
-    <McpDebugDrawer v-model="mcpDrawerOpen" />
+    <!-- Full-Width Main Workspace (Trace Drawer is Overlay, Never Squeezes Canvas!) -->
+    <main class="main-stage">
+      <!-- Top-Right Single-Line Summary Capsule when Completed / Paused -->
+      <div v-if="showCompactSummary" class="summary-strip">
+        <button
+          type="button"
+          class="summary-capsule"
+          :class="{ warn: Boolean(store.activeBreakpoint), err: store.activeRun?.status === 'FAILED' }"
+          @click="store.openTraceDrawer()"
+        >
+          <span class="cap-dot" />
+          <span>{{ summaryCapsuleText }}</span>
+          <span class="cap-sep">·</span>
+          <span class="cap-link">查看过程</span>
+          <el-icon><ArrowDown /></el-icon>
+        </button>
+      </div>
 
-    <el-dialog v-model="createProjectOpen" title="✨ 新建知识图谱项目" width="460px">
-      <el-form label-width="84px">
+      <div class="stage-slot">
+        <slot />
+      </div>
+    </main>
+
+    <!-- Overlay Drawers -->
+    <SystemStatusDrawer v-model="systemDrawerOpen" />
+    <AgentTraceDrawer />
+
+    <!-- Create Project Dialog -->
+    <el-dialog v-model="createProjectOpen" title="新建知识图谱项目" width="440px">
+      <el-form label-position="top">
         <el-form-item label="项目名称" required>
           <el-input
             v-model="projectForm.name"
@@ -307,15 +333,15 @@ async function handleDeleteCurrentProject() {
             @keyup.enter="handleCreateProject"
           />
         </el-form-item>
-        <el-form-item label="所属领域">
-          <el-input v-model="projectForm.domain" placeholder="能源微电网 / 金融合规 / 医疗运维" />
+        <el-form-item label="业务领域">
+          <el-input v-model="projectForm.domain" placeholder="如：能源微电网 / 设备运维 / 制度合规" />
         </el-form-item>
-        <el-form-item label="项目简介">
+        <el-form-item label="项目说明（可选）">
           <el-input
             v-model="projectForm.description"
             type="textarea"
             :rows="3"
-            placeholder="简要说明图谱业务目标与文档来源"
+            placeholder="简述文档来源和想要查询的问题"
           />
         </el-form-item>
       </el-form>
@@ -344,13 +370,12 @@ async function handleDeleteCurrentProject() {
   flex-shrink: 0;
   background: #ffffff;
   border-bottom: 1px solid var(--kg-border);
-  padding: 0 16px;
+  padding: 0 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  position: sticky;
-  top: 0;
+  gap: 16px;
+  position: relative;
   z-index: 40;
 }
 
@@ -359,57 +384,48 @@ async function handleDeleteCurrentProject() {
   align-items: center;
   gap: 12px;
   min-width: 0;
+  flex-shrink: 0;
 }
 
 .brand {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   cursor: pointer;
   flex-shrink: 0;
 }
 
 .brand-logo {
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  background: linear-gradient(135deg, #2563eb, #7c3aed);
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: var(--kg-primary);
   color: #ffffff;
-  font-weight: 800;
-  font-size: 13px;
+  font-weight: 700;
+  font-size: 12px;
   display: flex;
   align-items: center;
   justify-content: center;
   letter-spacing: -0.02em;
-  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.25);
-}
-
-.brand-text {
-  line-height: 1.15;
 }
 
 .brand-title {
-  font-size: 14px;
-  font-weight: 800;
+  font-size: 15px;
+  font-weight: 700;
   color: var(--kg-text-primary);
   letter-spacing: -0.02em;
+  white-space: nowrap;
 }
 
-.brand-sub {
-  font-size: 10px;
-  color: var(--kg-text-muted);
-}
-
-.divider {
+.v-divider {
   width: 1px;
-  height: 24px;
+  height: 20px;
   background: var(--kg-border);
+  flex-shrink: 0;
 }
 
-.project-switcher {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.project-select {
+  width: 200px;
 }
 
 .proj-opt {
@@ -419,92 +435,139 @@ async function handleDeleteCurrentProject() {
   gap: 8px;
 }
 
-.proj-domain {
-  font-size: 11px;
-  color: var(--kg-text-muted);
+.proj-opt-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
+.proj-opt-meta {
+  font-size: 11px;
+  color: var(--kg-text-muted);
+  flex-shrink: 0;
+}
+
+.proj-dropdown-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0;
+}
+
+.footer-act {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s ease;
+}
+
+.footer-act.primary {
+  color: var(--kg-primary);
+}
+
+.footer-act.primary:hover {
+  background: var(--kg-primary-soft);
+}
+
+.footer-act.danger {
+  color: #dc2626;
+}
+
+.footer-act.danger:hover {
+  background: #fef2f2;
+}
+
+/* Center Stepper */
 .stepper {
   display: flex;
   align-items: center;
   gap: 6px;
-  background: #f8fafc;
-  padding: 4px 8px;
-  border-radius: 10px;
-  border: 1px solid var(--kg-border);
+  min-width: 0;
 }
 
-.step-pill {
+.step-item {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 7px;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--kg-text-secondary);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.15s ease;
   white-space: nowrap;
+  transition: all 0.16s ease;
 }
 
-.step-pill:hover {
-  background: #ffffff;
+.step-item:hover {
+  background: #f1f5f9;
   color: var(--kg-text-primary);
 }
 
-.step-pill.current {
-  background: #ffffff;
-  border-color: #bfdbfe;
+.step-item.current {
+  background: var(--kg-primary-soft);
+  border-color: #dbeafe;
   color: var(--kg-primary);
-  font-weight: 700;
-  box-shadow: var(--kg-shadow-sm);
-}
-
-.step-pill.is-waiting {
-  border-color: #fcd34d;
-  background: #fffbeb;
-  color: #b45309;
   font-weight: 600;
 }
 
-.step-pill.is-completed:not(.current) {
-  color: #059669;
+.step-item.is-completed:not(.current) {
+  color: var(--kg-text-primary);
 }
 
-.step-pill.is-running {
-  border-color: #c4b5fd;
-  background: #f5f3ff;
-  color: #6d28d9;
-}
-
-.step-num {
+.step-index {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #475569;
+  font-size: 11px;
+  font-weight: 700;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
+  flex-shrink: 0;
 }
 
-.step-bp-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 10px;
-  padding: 1px 5px;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.06);
-  color: inherit;
+.step-item.current .step-index {
+  background: var(--kg-primary);
+  color: #ffffff;
 }
 
-.step-arrow {
-  color: #cbd5e1;
-  font-size: 14px;
-  user-select: none;
+.step-item.is-completed:not(.current) .step-index {
+  background: #dcfce7;
+  color: #15803d;
 }
 
+.step-item.is-waiting .step-index {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.step-wait-dot {
+  margin-left: 2px;
+}
+
+.step-sep {
+  width: 18px;
+  height: 1px;
+  background: #cbd5e1;
+  flex-shrink: 0;
+}
+
+/* Right Compact Controls */
 .topbar-right {
   display: flex;
   align-items: center;
@@ -512,68 +575,223 @@ async function handleDeleteCurrentProject() {
   flex-shrink: 0;
 }
 
-.action-chip {
+.status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--kg-border);
+  background: #ffffff;
+  color: var(--kg-text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.16s ease;
+}
+
+.status-chip:hover {
+  border-color: var(--kg-border-strong);
+  background: #f8fafc;
+  color: var(--kg-text-primary);
+}
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #f59e0b;
+}
+
+.status-chip.ready .status-dot {
+  background: #10b981;
+}
+
+.trace-icon-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   height: 32px;
-  padding: 0 10px;
+  padding: 0 11px;
   border-radius: 8px;
   border: 1px solid var(--kg-border);
   background: #ffffff;
-  color: var(--kg-text-primary);
-  font-size: 12px;
+  color: var(--kg-text-secondary);
+  font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.15s ease;
   white-space: nowrap;
+  transition: all 0.16s ease;
 }
 
-.action-chip:hover {
+.trace-icon-btn:hover,
+.trace-icon-btn.active {
   border-color: var(--kg-primary);
   background: var(--kg-primary-soft);
   color: var(--kg-primary);
 }
 
-.action-chip.active {
-  border-color: var(--kg-primary);
-  background: var(--kg-primary-soft);
-  color: var(--kg-primary);
+.trace-icon-btn.hasData {
+  color: var(--kg-text-primary);
 }
 
-.action-chip.real {
-  border-color: #a7f3d0;
-  background: #ecfdf5;
-  color: #047857;
-}
-
-.trace-count {
-  font-size: 10px;
-  padding: 0 5px;
+.running-dot {
+  width: 6px;
+  height: 6px;
   border-radius: 999px;
   background: var(--kg-primary);
-  color: #ffffff;
-  line-height: 16px;
 }
 
 .global-banner-wrap {
-  padding: 8px 16px 0;
+  padding: 8px 20px 0;
   flex-shrink: 0;
 }
 
-.workspace-body {
-  flex: 1;
-  min-height: 0;
+/* Running Floating Strip */
+.floating-run-bar {
+  padding: 8px 20px 0;
+  flex-shrink: 0;
+}
+
+.run-bar-inner {
   display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e40af;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.spin-icon {
+  font-size: 15px;
+  color: var(--kg-primary);
+}
+
+.run-progress-track {
+  flex: 1;
+  max-width: 240px;
+  height: 5px;
+  border-radius: 999px;
+  background: #dbeafe;
   overflow: hidden;
 }
 
+.run-progress-fill {
+  height: 100%;
+  background: var(--kg-primary);
+  border-radius: 999px;
+  transition: width 0.3s ease;
+}
+
+.run-pct {
+  font-size: 11.5px;
+  color: #1d4ed8;
+}
+
+.run-link-btn {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: var(--kg-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.run-link-btn:hover {
+  text-decoration: underline;
+}
+
 .main-stage {
+  position: relative;
   flex: 1;
   min-width: 0;
-  height: 100%;
+  min-height: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+
+.summary-strip {
+  display: flex;
+  justify-content: flex-end;
+  padding: 8px 20px 0;
+  flex-shrink: 0;
+}
+
+.stage-slot {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.summary-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--kg-border);
+  background: #ffffff;
+  color: var(--kg-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.summary-capsule:hover {
+  border-color: var(--kg-primary);
+  color: var(--kg-text-primary);
+}
+
+.cap-sep {
+  color: #cbd5e1;
+}
+
+.cap-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #10b981;
+}
+
+.summary-capsule.warn .cap-dot {
+  background: #f59e0b;
+}
+
+.summary-capsule.err .cap-dot {
+  background: #dc2626;
+}
+
+.cap-link {
+  color: var(--kg-primary);
+  font-weight: 600;
+}
+
+@media (max-width: 1320px) {
+  .topbar {
+    padding: 0 14px;
+    gap: 10px;
+  }
+  .project-select {
+    width: 168px;
+  }
+  .step-item {
+    padding: 0 8px;
+    font-size: 12.5px;
+  }
+  .step-sep {
+    width: 10px;
+  }
 }
 </style>

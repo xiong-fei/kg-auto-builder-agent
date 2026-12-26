@@ -36,10 +36,13 @@ export interface ProjectSummary {
   description?: string
   domain?: string
   graphStoreType?: string
+  schemaVersion?: number
   activeSchemaVersion?: number
+  activeSchema?: KgSchema | null
   activeSchemaJson?: string
   schemaHash?: string
   documentCount?: number
+  runCount?: number
   createdAt?: string
   updatedAt?: string
 }
@@ -116,6 +119,8 @@ export interface EntityTypeDef {
   properties: SchemaPropertyDef[]
   evidences?: SchemaEvidenceItem[]
   grounded?: boolean
+  inferredByCommonsense?: boolean
+  evidenceNote?: string
   userConfirmed?: boolean
 }
 
@@ -128,6 +133,8 @@ export interface RelationTypeDef {
   properties: SchemaPropertyDef[]
   evidences?: SchemaEvidenceItem[]
   grounded?: boolean
+  inferredByCommonsense?: boolean
+  evidenceNote?: string
   userConfirmed?: boolean
 }
 
@@ -221,6 +228,7 @@ export interface SourceLocator {
   pageEnd?: number
   lineStart?: number
   lineEnd?: number
+  quote?: string
   snippet?: string
 }
 
@@ -333,6 +341,8 @@ export interface ImportGraphRes {
 export interface GraphNode {
   id: string
   key?: string
+  entityKey?: string
+  displayName?: string
   label: string
   primaryKey?: string
   name?: string
@@ -342,6 +352,7 @@ export interface GraphNode {
 export interface GraphEdge {
   id: string
   key?: string
+  edgeKey?: string
   source: string
   target: string
   type: string
@@ -383,6 +394,9 @@ export interface GraphPathItem {
   pathText: string
   nodeIds: string[]
   edgeIds: string[]
+  nodeKeys?: string[]
+  edgeKeys?: string[]
+  hops?: number
 }
 
 export interface QaAgentStep {

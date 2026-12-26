@@ -76,6 +76,14 @@ function normalizeRun<T extends WorkflowRunVO>(raw: T): T {
 }
 
 export const workflowApi = {
+  async listProjectRuns(projectId: number) {
+    const res = await request<WorkflowRunVO[]>({
+      method: 'GET',
+      url: `/projects/${projectId}/runs`
+    })
+    return (res ?? []).map((item) => normalizeRun(item))
+  },
+
   async createRun(projectId: number, payload: { documentIds: number[]; userGoal?: string }) {
     const res = await request<WorkflowRunVO>({
       method: 'POST',

@@ -1,8 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { ArrowRight, Refresh } from '@element-plus/icons-vue'
+import { ArrowRight, Refresh, ArrowDown, ArrowUp } from '@element-plus/icons-vue'
 import { useWorkbenchStore } from '@/stores/useWorkbenchStore'
-import { resolveAgentBadge } from '@/constants/theme'
+import {
+  formatTraceEventType,
+  formatWorkflowStage,
+  resolveAgentBadge
+} from '@/constants/theme'
 import { formatTime } from '@/utils/format'
 import type { AgentTraceItem } from '@/types/kg'
 
@@ -10,7 +14,40 @@ const store = useWorkbenchStore()
 const listRef = ref<HTMLElement | null>(null)
 const expandedIds = ref<Set<string>>(new Set())
 
-const reversedOrOrderedTraces = computed(() => store.traces)
+const orderedTraces = computed(() => store.traces)
+
+const streamStatusBadge = computed(() => {
+  const run = store.activeRun
+  if (!run) {
+    return { text: '待启动', cls: 'idle' }
+  }
+  if (run.status === 'COMPLETED') {
+    return { text: '已完成', cls: 'done' }
+  }
+  if (run.status === 'FAILED') {
+    return { text: '执行异常', cls: 'error' }
+  }
+  if (run.status === 'WAITING_SCHEMA_APPROVAL') {
+    return { text: '等待确认结构', cls: 'waiting' }
+  }
+  if (run.status === 'WAITING_DATA_REVIEW') {
+    return { text: '等待人工核对', cls: 'waiting' }
+  }
+  if (store.sseConnected) {
+    return { text: '实时同步中', cls: 'live' }
+  }
+  return { text: '连接同步中', cls: 'waiting' }
+})
+
+const canReconnect = computed(() => {
+  const s = store.activeRun?.status
+  return Boolean(
+    store.activeRunId &&
+      s &&
+      s !== 'COMPLETED' &&
+      s !== 'FAILED'
+  )
+})
 
 function traceKey(item: AgentTraceItem, index: number): string {
   return item.id !== undefined && item.id !== null ? String(item.id) : `idx-${index}`
@@ -51,7 +88,7 @@ function toggleExpand(key: string) {
 }
 
 function handleReconnect() {
-  if (store.activeRunId) {
+  if (store.activeRunId && canReconnect.value) {
     store.connectRunStream(store.activeRunId)
   }
 }
@@ -62,11 +99,13 @@ function jumpToBreakpoint() {
   } else if (store.activeBreakpoint === 'DATA_REVIEW') {
     store.setStep(3)
   }
+  store.traceDrawerOpen = false
 }
 
 watch(
-  () => store.traces.length,
-  async () => {
+  () => [store.traceDrawerOpen, store.traces.length],
+  async ([open]) => {
+    if (!open) return
     await nextTick()
     if (listRef.value) {
       listRef.value.scrollTop = listRef.value.scrollHeight
@@ -76,208 +115,218 @@ watch(
 </script>
 
 <template>
-  <aside class="trace-drawer">
-    <div class="drawer-header">
-      <div class="header-left">
-        <span class="drawer-title">🤖 Agent 实时思维流</span>
-        <span
-          class="sse-pill"
-          :class="{ online: store.sseConnected, idle: !store.activeRunId }"
-        >
-          <span class="sse-dot" />
-          {{
-            !store.activeRunId
-              ? '待启动'
-              : store.sseConnected
-                ? 'SSE 实时中'
-                : '断线重连中'
-          }}
-        </span>
+  <el-drawer
+    v-model="store.traceDrawerOpen"
+    size="440px"
+    :with-header="false"
+    class="trace-overlay-drawer"
+  >
+    <div class="trace-drawer-inner">
+      <div class="drawer-header">
+        <div class="header-left">
+          <span class="drawer-title">运行记录与过程</span>
+          <span class="status-pill" :class="streamStatusBadge.cls">
+            <span class="status-dot" />
+            {{ streamStatusBadge.text }}
+          </span>
+        </div>
+        <div class="header-actions">
+          <el-button
+            v-if="canReconnect"
+            size="small"
+            text
+            :icon="Refresh"
+            title="刷新运行状态"
+            @click="handleReconnect"
+          />
+          <el-button size="small" text @click="store.traceDrawerOpen = false">
+            关闭
+          </el-button>
+        </div>
       </div>
-      <div class="header-actions">
-        <el-button
-          v-if="store.activeRunId"
-          size="small"
-          text
-          :icon="Refresh"
-          title="重新订阅 SSE 轨迹"
-          @click="handleReconnect"
-        />
-      </div>
-    </div>
 
-    <!-- Pinned Breakpoint Guidance Card -->
-    <div v-if="store.activeBreakpoint" class="breakpoint-pin">
-      <div class="bp-top">
-        <span class="kg-pulse-dot" />
-        <span class="bp-title">
+      <!-- Breakpoint Quick Action -->
+      <div v-if="store.activeBreakpoint" class="breakpoint-card">
+        <div class="bp-top">
+          <span class="kg-pulse-dot" />
+          <span class="bp-title">
+            {{
+              store.activeBreakpoint === 'SCHEMA_APPROVAL'
+                ? '等待确认概念结构'
+                : '等待人工核对数据'
+            }}
+          </span>
+        </div>
+        <div class="bp-desc">
           {{
             store.activeBreakpoint === 'SCHEMA_APPROVAL'
-              ? '⏸ 断点 1：等待人工确认 Schema'
-              : '⏸ 断点 2：等待人工质量核对'
+              ? '结构建模助手已完成文档梳理，请确认实体和关系结构后继续抽取。'
+              : '数据抽取与冲突检查已完成，请先处理待确认项后再写入图谱。'
           }}
-        </span>
-      </div>
-      <div class="bp-body">
-        <div v-if="store.activeBreakpoint === 'SCHEMA_APPROVAL'">
-          SchemaDiscoveryAgent 已完成本体归纳并挂起。请审阅实体主键与关系拓扑，确认发布后继续批量抽取。
         </div>
-        <div v-else>
-          ExtractionAgent 与 QualityCriticAgent 已完成抽取与冲突体检。请先清零错误、缺失端点与多口径冲突后幂等入图。
-        </div>
+        <el-button size="small" type="warning" plain @click="jumpToBreakpoint">
+          前往处理
+          <el-icon style="margin-left: 4px"><ArrowRight /></el-icon>
+        </el-button>
       </div>
-      <el-button
-        size="small"
-        type="warning"
-        plain
-        class="bp-btn"
-        @click="jumpToBreakpoint"
-      >
-        前往核对台处理
-        <el-icon style="margin-left: 4px"><ArrowRight /></el-icon>
-      </el-button>
-    </div>
 
-    <!-- Agent Legend Strip -->
-    <div class="agent-legend">
-      <span class="legend-chip" style="--c: #2563EB">SchemaDiscovery</span>
-      <span class="legend-chip" style="--c: #0D9488">Extraction</span>
-      <span class="legend-chip" style="--c: #D97706">QualityCritic</span>
-      <span class="legend-chip" style="--c: #7C3AED">GraphQA</span>
-    </div>
-
-    <!-- Timeline Stream -->
-    <div ref="listRef" class="trace-list">
-      <div
-        v-for="(item, idx) in reversedOrOrderedTraces"
-        :key="traceKey(item, idx)"
-        class="trace-card"
-      >
+      <!-- Timeline Stream -->
+      <div ref="listRef" class="trace-list">
         <div
-          class="trace-accent"
-          :style="{ backgroundColor: resolveAgentBadge(item.agentName).color }"
-        />
-        <div class="trace-content">
-          <div class="trace-meta">
-            <span
-              class="agent-badge"
-              :style="{
-                color: resolveAgentBadge(item.agentName).color,
-                backgroundColor: resolveAgentBadge(item.agentName).bg
-              }"
-            >
-              {{ resolveAgentBadge(item.agentName).displayName }}
-            </span>
-            <span class="trace-time kg-mono">{{ formatTime(item.createdAt) }}</span>
+          v-for="(item, idx) in orderedTraces"
+          :key="traceKey(item, idx)"
+          class="trace-card"
+        >
+          <div
+            class="trace-accent"
+            :style="{ backgroundColor: resolveAgentBadge(item.agentName).color }"
+          />
+          <div class="trace-content">
+            <div class="trace-meta">
+              <span
+                class="agent-badge"
+                :style="{
+                  color: resolveAgentBadge(item.agentName).color,
+                  backgroundColor: resolveAgentBadge(item.agentName).bg
+                }"
+              >
+                {{ resolveAgentBadge(item.agentName).displayName }}
+              </span>
+              <span class="trace-time kg-mono">{{ formatTime(item.createdAt) }}</span>
+            </div>
+
+            <div class="trace-title">{{ item.title }}</div>
+
+            <div class="trace-tags">
+              <span v-if="item.stage" class="mini-tag">
+                {{ formatWorkflowStage(item.stage) }}
+              </span>
+              <span v-if="item.eventType" class="mini-tag muted">
+                {{ formatTraceEventType(item.eventType) }}
+              </span>
+              <span v-if="extractDuration(item) !== null" class="mini-tag duration kg-mono">
+                {{ extractDuration(item) }}ms
+              </span>
+            </div>
+
+            <div v-if="hasDetail(item)" class="detail-toggle-row">
+              <button
+                type="button"
+                class="detail-toggle"
+                @click="toggleExpand(traceKey(item, idx))"
+              >
+                <span>{{ expandedIds.has(traceKey(item, idx)) ? '收起原始报文' : '查看原始报文' }}</span>
+                <el-icon>
+                  <ArrowUp v-if="expandedIds.has(traceKey(item, idx))" />
+                  <ArrowDown v-else />
+                </el-icon>
+              </button>
+            </div>
+
+            <pre
+              v-if="hasDetail(item) && expandedIds.has(traceKey(item, idx))"
+              class="detail-pre kg-mono"
+            >{{ formatDetail(item.detail) }}</pre>
           </div>
-
-          <div class="trace-title">{{ item.title }}</div>
-
-          <div class="trace-tags">
-            <span v-if="item.stage" class="mini-tag">{{ item.stage }}</span>
-            <span v-if="item.eventType" class="mini-tag muted">{{ item.eventType }}</span>
-            <span v-if="extractDuration(item) !== null" class="mini-tag duration kg-mono">
-              {{ extractDuration(item) }}ms
-            </span>
-          </div>
-
-          <div v-if="hasDetail(item)" class="detail-toggle-row">
-            <button
-              type="button"
-              class="detail-toggle"
-              @click="toggleExpand(traceKey(item, idx))"
-            >
-              {{ expandedIds.has(traceKey(item, idx)) ? '收起 detail_json ▲' : '展开 detail_json ▼' }}
-            </button>
-          </div>
-
-          <pre
-            v-if="hasDetail(item) && expandedIds.has(traceKey(item, idx))"
-            class="detail-pre kg-mono"
-          >{{ formatDetail(item.detail) }}</pre>
         </div>
-      </div>
 
-      <div v-if="reversedOrOrderedTraces.length === 0" class="empty-trace">
-        <div class="empty-icon">📡</div>
-        <div class="empty-title">暂无实时思维轨迹</div>
-        <div class="empty-desc">
-          在 Step 1 点击「🚀 启动自动建模 Agent」后，此处将通过 SSE 实时直播 4 个子 Agent 的拆批、工具调用与决策过程。
+        <div v-if="orderedTraces.length === 0" class="empty-trace">
+          <div class="empty-title">暂无运行记录</div>
+          <div class="empty-desc">
+            在「导入文档」步骤开始分析后，系统会按阶段记录结构梳理、信息抽取与质量核对的完整过程。
+          </div>
         </div>
       </div>
     </div>
-  </aside>
+  </el-drawer>
 </template>
 
 <style scoped>
-.trace-drawer {
-  width: 340px;
-  flex-shrink: 0;
+.trace-drawer-inner {
   height: 100%;
-  background: #ffffff;
-  border-left: 1px solid var(--kg-border);
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  margin: -20px;
+  height: calc(100% + 40px);
 }
 
 .drawer-header {
-  height: 46px;
-  padding: 0 14px;
+  height: 54px;
+  padding: 0 18px;
   border-bottom: 1px solid var(--kg-border);
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-shrink: 0;
+  background: #ffffff;
 }
 
 .header-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
 }
 
 .drawer-title {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 700;
   color: var(--kg-text-primary);
 }
 
-.sse-pill {
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.status-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11px;
-  padding: 2px 7px;
+  font-size: 11.5px;
+  padding: 2px 8px;
   border-radius: 999px;
-  background: #fffbeb;
-  color: #b45309;
   font-weight: 500;
 }
 
-.sse-pill.online {
+.status-pill.done {
   background: #ecfdf5;
   color: #047857;
 }
 
-.sse-pill.idle {
+.status-pill.live {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.status-pill.waiting {
+  background: #fffbeb;
+  color: #b45309;
+}
+
+.status-pill.error {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.status-pill.idle {
   background: #f1f5f9;
   color: #64748b;
 }
 
-.sse-dot {
+.status-dot {
   width: 6px;
   height: 6px;
   border-radius: 999px;
   background: currentColor;
 }
 
-.breakpoint-pin {
-  margin: 10px 12px 0;
-  padding: 10px 12px;
+.breakpoint-card {
+  margin: 12px 16px 0;
+  padding: 12px 14px;
   border-radius: 10px;
   background: #fffbeb;
-  border: 1px solid #fcd34d;
+  border: 1px solid #fde68a;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -291,55 +340,25 @@ watch(
 }
 
 .bp-title {
-  font-size: 12px;
-  font-weight: 700;
-  color: #b45309;
+  font-size: 13px;
+  font-weight: 600;
+  color: #92400e;
 }
 
-.bp-body {
+.bp-desc {
   font-size: 12px;
   color: #92400e;
   line-height: 1.5;
 }
 
-.bp-btn {
-  align-self: flex-start;
-}
-
-.agent-legend {
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--kg-border);
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  flex-shrink: 0;
-  background: #f8fafc;
-}
-
-.legend-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 10px;
-  color: var(--kg-text-secondary);
-  font-weight: 500;
-}
-
-.legend-chip::before {
-  content: '';
-  width: 7px;
-  height: 7px;
-  border-radius: 2px;
-  background: var(--c);
-}
-
 .trace-list {
   flex: 1;
   overflow-y: auto;
-  padding: 12px;
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  background: #f8fafc;
 }
 
 .trace-card {
@@ -349,11 +368,6 @@ watch(
   border-radius: 10px;
   background: #ffffff;
   overflow: hidden;
-  transition: border-color 0.15s ease;
-}
-
-.trace-card:hover {
-  border-color: var(--kg-border-strong);
 }
 
 .trace-accent {
@@ -364,7 +378,7 @@ watch(
 .trace-content {
   flex: 1;
   min-width: 0;
-  padding: 9px 10px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -374,43 +388,38 @@ watch(
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
 }
 
 .agent-badge {
-  font-size: 11px;
-  font-weight: 700;
-  padding: 1px 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 8px;
   border-radius: 6px;
-  max-width: 210px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .trace-time {
   font-size: 11px;
   color: var(--kg-text-muted);
-  flex-shrink: 0;
 }
 
 .trace-title {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--kg-text-primary);
-  line-height: 1.45;
+  line-height: 1.5;
   word-break: break-word;
 }
 
 .trace-tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 5px;
 }
 
 .mini-tag {
-  font-size: 10px;
-  padding: 1px 6px;
-  border-radius: 4px;
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 5px;
   background: #f1f5f9;
   color: #334155;
 }
@@ -426,31 +435,34 @@ watch(
 
 .detail-toggle-row {
   display: flex;
+  margin-top: 2px;
 }
 
 .detail-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   border: none;
   background: transparent;
   padding: 0;
-  font-size: 11px;
-  color: var(--kg-primary);
+  font-size: 11.5px;
+  color: var(--kg-text-muted);
   cursor: pointer;
-  font-weight: 500;
 }
 
 .detail-toggle:hover {
-  text-decoration: underline;
+  color: var(--kg-primary);
 }
 
 .detail-pre {
   margin: 0;
-  padding: 8px;
-  border-radius: 6px;
+  padding: 10px;
+  border-radius: 8px;
   background: #0f172a;
   color: #cbd5e1;
   font-size: 11px;
-  line-height: 1.45;
-  max-height: 180px;
+  line-height: 1.5;
+  max-height: 200px;
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-word;
@@ -458,25 +470,20 @@ watch(
 
 .empty-trace {
   margin: auto 0;
-  padding: 28px 16px;
+  padding: 36px 20px;
   text-align: center;
   color: var(--kg-text-muted);
 }
 
-.empty-icon {
-  font-size: 28px;
-  margin-bottom: 8px;
-}
-
 .empty-title {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--kg-text-secondary);
 }
 
 .empty-desc {
-  margin-top: 6px;
-  font-size: 12px;
+  margin-top: 8px;
+  font-size: 12.5px;
   line-height: 1.6;
 }
 </style>

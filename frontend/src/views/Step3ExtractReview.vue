@@ -2,25 +2,34 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  CaretBottom,
-  CaretRight,
+  ArrowDown,
+  Check,
+  CircleCheck,
   Delete,
   List,
   Plus,
   Refresh,
+  Right,
   Search,
+  Setting,
   Share,
-  Upload
+  WarningFilled
 } from '@element-plus/icons-vue'
 import { projectApi } from '@/api/project'
 import { workflowApi, type BatchActionType } from '@/api/workflow'
 import { useWorkbenchStore } from '@/stores/useWorkbenchStore'
 import {
   EXTRACTION_PRESETS,
+  formatConflictType,
+  formatImportAction,
+  getEntityDisplayName,
+  getPropertyDisplayName,
+  getRelationDisplayName,
+  QUICK_REVIEW_REASONS,
   REVIEW_STATE_META,
   REVIEW_STATE_ORDER
 } from '@/constants/theme'
-import { extractConflictDiffs } from '@/utils/format'
+import { extractConflictDiffs, highlightEvidenceText } from '@/utils/format'
 import PreviewGraphCanvas from '@/components/graph/PreviewGraphCanvas.vue'
 import RecordReviewDrawer from '@/components/review/RecordReviewDrawer.vue'
 import StatusBanner from '@/components/common/StatusBanner.vue'
@@ -35,8 +44,12 @@ import type {
 
 const store = useWorkbenchStore()
 
-// Collapsible Extraction Profile state
-const profileExpanded = ref(true)
+// Top Focus Tabs: 'todo' (default) vs 'all'
+const activeTab = ref<'todo' | 'all'>('todo')
+const viewMode = ref<'list' | 'graph'>('list')
+
+// Hidden Extraction Profile Drawer
+const rulesDrawerOpen = ref(false)
 const forceReextract = ref(false)
 const savingProfile = ref(false)
 const extracting = ref(false)
@@ -50,26 +63,30 @@ const profile = reactive<ExtractionProfile>({
   chunkOverlap: 150,
   maxEntitiesPerChunk: 30,
   customInstructions:
-    '保留数值单位（如 MW、MWh、kV、MVA）；如多份文档对同一站点或设备的容量、功率口径不一致，请标记 CONFLICT 并保留双方原文证据。'
+    '保留数值单位（如 MW、MWh、kV、MVA）；如多份文档对同一站点或设备的容量、功率口径不一致，请保留双方原文证据并标记冲突。'
 })
 
-// Preview list & graph state
-const viewMode = ref<'list' | 'graph'>('list')
+// Data state
 const loadingPreview = ref(false)
 const importing = ref(false)
 const batchBusy = ref(false)
+const resolvingId = ref<number | null>(null)
 
-const filterState = ref<ReviewState | ''>('')
-const filterKind = ref<RecordKind | ''>('')
+const filterState = ref<ReviewState | 'ALL'>('ALL')
+const filterKind = ref<RecordKind | 'ALL'>('ALL')
 const keyword = ref('')
 
-const records = ref<ExtractionRecordVO[]>([])
+// Keep full unfiltered records for todo queue + filtered view for 'all' tab
+const allRecords = ref<ExtractionRecordVO[]>([])
 const totalRecords = ref(0)
 const statsByState = ref<Record<string, number>>({})
 const graphNodes = ref<PreviewGraphNode[]>([])
 const graphEdges = ref<PreviewGraphEdge[]>([])
 
-// Drawer & Create Modal
+// Per-card quick reason state
+const cardReasons = reactive<Record<number, string>>({})
+
+// Detail Drawer & Manual Create Modal
 const drawerOpen = ref(false)
 const activeRecord = ref<ExtractionRecordVO | null>(null)
 const createDialogOpen = ref(false)
@@ -88,27 +105,68 @@ const newRecordForm = reactive({
 const isExtractingStage = computed(() => store.activeRun?.status === 'EXTRACTING_DATA')
 const isImportingStage = computed(() => store.activeRun?.status === 'IMPORTING')
 
+const todoRecords = computed(() => {
+  return allRecords.value
+    .filter(
+      (r) =>
+        r.reviewState === 'CONFLICT' ||
+        r.reviewState === 'MISSING_ENDPOINT' ||
+        r.reviewState === 'ERROR'
+    )
+    .sort((a, b) => {
+      const pa = REVIEW_STATE_META[a.reviewState]?.priority ?? 99
+      const pb = REVIEW_STATE_META[b.reviewState]?.priority ?? 99
+      if (pa !== pb) return pa - pb
+      return a.id - b.id
+    })
+})
+
 const blockingCount = computed(() => {
-  const errCnt = statsByState.value.ERROR ?? 0
-  const missCnt = statsByState.value.MISSING_ENDPOINT ?? 0
-  const confCnt = statsByState.value.CONFLICT ?? 0
-  return errCnt + missCnt + confCnt
+  const fromStats =
+    (statsByState.value.ERROR ?? 0) +
+    (statsByState.value.MISSING_ENDPOINT ?? 0) +
+    (statsByState.value.CONFLICT ?? 0)
+  return Math.max(fromStats, todoRecords.value.length)
+})
+
+const hasMissingEndpoints = computed(
+  () => (statsByState.value.MISSING_ENDPOINT ?? 0) > 0 || todoRecords.value.some((r) => r.reviewState === 'MISSING_ENDPOINT')
+)
+
+const hasConflicts = computed(
+  () => (statsByState.value.CONFLICT ?? 0) > 0 || todoRecords.value.some((r) => r.reviewState === 'CONFLICT')
+)
+
+const hasErrors = computed(
+  () => (statsByState.value.ERROR ?? 0) > 0 || todoRecords.value.some((r) => r.reviewState === 'ERROR')
+)
+
+const filteredAllRecords = computed(() => {
+  const kw = keyword.value.trim().toLowerCase()
+  return [...allRecords.value]
+    .filter((r) => {
+      if (filterState.value && filterState.value !== 'ALL' && r.reviewState !== filterState.value) return false
+      if (filterKind.value && filterKind.value !== 'ALL' && r.kind !== filterKind.value) return false
+      if (kw) {
+        const cnLabel = recordTypeName(r).toLowerCase()
+        const hay = `${r.primaryKey} ${r.sourcePrimaryKey ?? ''} ${r.targetPrimaryKey ?? ''} ${cnLabel} ${JSON.stringify(r.properties || {})}`.toLowerCase()
+        if (!hay.includes(kw)) return false
+      }
+      return true
+    })
+    .sort((a, b) => {
+      const pa = REVIEW_STATE_META[a.reviewState]?.priority ?? 99
+      const pb = REVIEW_STATE_META[b.reviewState]?.priority ?? 99
+      if (pa !== pb) return pa - pb
+      return a.id - b.id
+    })
 })
 
 const canImport = computed(() => {
   if (!store.activeRunId) return false
   if (isExtractingStage.value || isImportingStage.value) return false
-  if (totalRecords.value === 0 && records.value.length === 0) return false
+  if (allRecords.value.length === 0 && totalRecords.value === 0) return false
   return blockingCount.value === 0
-})
-
-const sortedRecords = computed(() => {
-  return [...records.value].sort((a, b) => {
-    const pa = REVIEW_STATE_META[a.reviewState]?.priority ?? 99
-    const pb = REVIEW_STATE_META[b.reviewState]?.priority ?? 99
-    if (pa !== pb) return pa - pb
-    return a.id - b.id
-  })
 })
 
 const snapshotReusedText = computed(() => {
@@ -116,20 +174,55 @@ const snapshotReusedText = computed(() => {
   if (!run) return ''
   if (run.snapshotMessage) return run.snapshotMessage
   if (run.snapshotReused || (run.snapshotReuseCount && run.snapshotReuseCount > 0)) {
-    return `命中 SHA-256 抽取快照缓存（复用 ${run.snapshotReuseCount ?? '历史'} 份文档抽取结果），大幅节省大模型 Token 与等待时间！`
+    return `已复用 ${run.snapshotReuseCount ?? '历史'} 份文档的抽取快照缓存，无需重复消耗模型额度。`
   }
   return ''
 })
+
+function recordTypeName(rec: ExtractionRecordVO): string {
+  return rec.kind === 'ENTITY'
+    ? getEntityDisplayName(rec.label, store.activeSchema)
+    : getRelationDisplayName(rec.label, store.activeSchema)
+}
+
+function recordTitle(rec: ExtractionRecordVO): string {
+  if (rec.kind === 'ENTITY') return rec.primaryKey || recordTypeName(rec)
+  return `${rec.sourcePrimaryKey || '未知起点'} — ${recordTypeName(rec)} → ${rec.targetPrimaryKey || '未知终点'}`
+}
+
+function recordSnippets(rec: ExtractionRecordVO): string[] {
+  const list: string[] = []
+  if (rec.rawEvidence) list.push(...rec.rawEvidence)
+  for (const loc of rec.sourceLocators || []) {
+    if (loc.quote) list.push(loc.quote)
+    if (loc.snippet) list.push(loc.snippet)
+  }
+  return list
+}
+
+function readablePropsSummary(rec: ExtractionRecordVO): string {
+  const pairs = Object.entries(rec.properties || {})
+    .filter(
+      ([k, v]) =>
+        !k.startsWith('_') &&
+        k !== 'name' &&
+        k !== 'rawValue' &&
+        v !== null &&
+        v !== undefined &&
+        String(v).trim() !== ''
+    )
+    .slice(0, 3)
+    .map(([k, v]) => `${getPropertyDisplayName(k)}：${v}`)
+  return pairs.join(' · ') || '—'
+}
 
 async function loadProfile() {
   if (!store.activeProjectId) return
   try {
     const res = await projectApi.getExtractionProfile(store.activeProjectId)
-    if (res) {
-      Object.assign(profile, res)
-    }
+    if (res) Object.assign(profile, res)
   } catch {
-    // Keep defaults
+    // keep defaults
   }
 }
 
@@ -150,12 +243,12 @@ function applyPreset(presetId: string) {
   const found = EXTRACTION_PRESETS.find((p) => p.id === presetId)
   if (!found) return
   Object.assign(profile, found.patch)
-  ElMessage.info(`已应用预设模板：${found.name}`)
+  ElMessage.info(`已应用「${found.name}」`)
 }
 
 async function handleStartExtract() {
   if (!store.activeRunId) {
-    ElMessage.warning('请先完成 Step 1 文档接入与 Step 2 Schema 发布')
+    ElMessage.warning('请先完成「导入文档」和「确认结构」')
     return
   }
   extracting.value = true
@@ -164,13 +257,13 @@ async function handleStartExtract() {
     await workflowApi.startExtract(store.activeRunId, forceReextract.value)
     store.connectRunStream(store.activeRunId)
     await store.refreshRun(store.activeRunId, true)
-    ElMessage.success('批量抽取已启动，ExtractionAgent 与 QualityCriticAgent 正在协同作业...')
+    rulesDrawerOpen.value = false
+    ElMessage.success('已开始批量抽取与数据核对')
     if (store.activeRun?.status === 'WAITING_DATA_REVIEW') {
-      profileExpanded.value = false
       await loadPreviewAll()
     }
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '启动批量抽取失败')
+    ElMessage.error(err instanceof Error ? err.message : '启动数据抽取失败')
   } finally {
     extracting.value = false
   }
@@ -181,19 +274,16 @@ async function loadPreviewList() {
   loadingPreview.value = true
   try {
     const res = await workflowApi.getPreview(store.activeRunId, {
-      kind: filterKind.value,
-      reviewState: filterState.value,
-      keyword: keyword.value.trim(),
       page: 1,
-      size: 200
+      size: 300
     })
-    records.value = res.items ?? []
-    totalRecords.value = res.total ?? records.value.length
+    allRecords.value = res.items ?? []
+    totalRecords.value = res.total ?? allRecords.value.length
     if (res.stats) {
       statsByState.value = res.stats
     }
   } catch {
-    records.value = []
+    allRecords.value = []
   } finally {
     loadingPreview.value = false
   }
@@ -230,17 +320,51 @@ function handleGraphSelectRecord(payload: {
 }) {
   let found: ExtractionRecordVO | undefined
   if (payload.recordId) {
-    found = records.value.find((r) => r.id === payload.recordId)
+    found = allRecords.value.find((r) => r.id === payload.recordId)
   }
   if (!found) {
-    found = records.value.find(
+    found = allRecords.value.find(
       (r) => r.kind === payload.kind && (r.primaryKey === payload.elementId || String(r.id) === payload.elementId)
     )
   }
   if (found) {
     openRecordDrawer(found)
-  } else {
-    ElMessage.info('请切换筛选条件为「全部状态」后查看该图谱元素详情')
+  }
+}
+
+async function resolveConflictChoice(
+  rec: ExtractionRecordVO,
+  field: string,
+  chosenValue: string,
+  labelHint: string
+) {
+  if (!store.activeRunId) return
+  resolvingId.value = rec.id
+  try {
+    const nextProps = { ...(rec.properties || {}), [field]: chosenValue }
+    const reason =
+      (cardReasons[rec.id] || '').trim() || `人工核对原文后${labelHint}（${chosenValue}）`
+    try {
+      await workflowApi.reviewPreviewRecord(store.activeRunId, rec.id, {
+        action: 'ACCEPT',
+        resolvedProperties: nextProps,
+        reviewReason: reason
+      })
+    } catch {
+      await workflowApi.patchPreviewRecord(store.activeRunId, rec.id, {
+        properties: nextProps,
+        importAction: 'UPDATE',
+        reviewState: 'READY',
+        qualityReviewed: true,
+        qualityReviewReason: reason
+      })
+    }
+    ElMessage.success(`已确认「${rec.primaryKey}」的${getPropertyDisplayName(field)}为 ${chosenValue}`)
+    await loadPreviewAll()
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '保存裁决失败')
+  } finally {
+    resolvingId.value = null
   }
 }
 
@@ -251,7 +375,7 @@ async function handleBatchAction(action: BatchActionType, labelText: string) {
     const res = await workflowApi.batchPreviewAction(store.activeRunId, action)
     if (res.stats) statsByState.value = res.stats
     await loadPreviewAll()
-    ElMessage.success(`${labelText}完成，共处理 ${res.affectedCount} 条记录`)
+    ElMessage.success(`${labelText}完成，共处理 ${res.affectedCount} 条`)
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : `${labelText}失败`)
   } finally {
@@ -259,32 +383,47 @@ async function handleBatchAction(action: BatchActionType, labelText: string) {
   }
 }
 
+function handleBatchCommand(cmd: BatchActionType) {
+  const labels: Record<BatchActionType, string> = {
+    DEDUPLICATE: '合并重复记录',
+    UPDATE_EXISTING: '按新抽取覆盖已有',
+    SKIP_EXISTING: '保留已有并跳过重复',
+    COMPLETE_MISSING_ENDPOINTS: '一键补全缺失对象',
+    SKIP_INVALID: '跳过校验错误项',
+    DELETE: '删除选中项'
+  }
+  void handleBatchAction(cmd, labels[cmd] || '批量处理')
+}
+
 async function handleQuickSkip(rec: ExtractionRecordVO) {
   if (!store.activeRunId) return
+  resolvingId.value = rec.id
   try {
     await workflowApi.patchPreviewRecord(store.activeRunId, rec.id, {
       importAction: 'SKIP',
       reviewState: 'SKIPPED',
       qualityReviewed: true,
-      qualityReviewReason: '列表一键跳过'
+      qualityReviewReason: (cardReasons[rec.id] || '').trim() || '人工确认跳过不入图'
     })
-    ElMessage.success(`已跳过「${rec.primaryKey || rec.label}」`)
+    ElMessage.success(`已跳过「${recordTitle(rec)}」`)
     await loadPreviewAll()
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '跳过失败')
+  } finally {
+    resolvingId.value = null
   }
 }
 
 async function handleDeleteRecord(rec: ExtractionRecordVO) {
   if (!store.activeRunId) return
   try {
-    await ElMessageBox.confirm(`确定删除候选记录「${rec.primaryKey || rec.label}」吗？`, '删除确认', {
+    await ElMessageBox.confirm(`确定删除「${recordTitle(rec)}」吗？`, '删除确认', {
       type: 'warning',
       confirmButtonText: '删除',
       cancelButtonText: '取消'
     })
     await workflowApi.deletePreviewRecord(store.activeRunId, rec.id)
-    ElMessage.success('已删除该候选记录')
+    ElMessage.success('已删除该条候选数据')
     await loadPreviewAll()
   } catch (err) {
     if (err !== 'cancel' && err !== 'close') {
@@ -296,14 +435,14 @@ async function handleDeleteRecord(rec: ExtractionRecordVO) {
 async function handleCreateManualRecord() {
   if (!store.activeRunId) return
   if (!newRecordForm.label.trim()) {
-    ElMessage.warning('请填写实体标签或关系类型')
+    ElMessage.warning('请选择对象类型或关系类型')
     return
   }
   let parsedProps: Record<string, unknown> = {}
   try {
     parsedProps = newRecordForm.propsJson.trim() ? JSON.parse(newRecordForm.propsJson) : {}
   } catch {
-    ElMessage.warning('属性 JSON 格式不正确')
+    ElMessage.warning('属性格式有误，请检查 JSON')
     return
   }
   creatingRecord.value = true
@@ -320,18 +459,18 @@ async function handleCreateManualRecord() {
         newRecordForm.kind === 'RELATIONSHIP' ? newRecordForm.targetPrimaryKey.trim() : undefined,
       properties: parsedProps
     })
-    ElMessage.success('已手工新增候选记录')
+    ElMessage.success('已新增候选数据')
     createDialogOpen.value = false
     await loadPreviewAll()
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '新增候选记录失败')
+    ElMessage.error(err instanceof Error ? err.message : '新增失败')
   } finally {
     creatingRecord.value = false
   }
 }
 
 async function handleCompleteMissingSingle() {
-  await handleBatchAction('COMPLETE_MISSING_ENDPOINTS', '补建缺失端点')
+  await handleBatchAction('COMPLETE_MISSING_ENDPOINTS', '补全缺失对象')
   drawerOpen.value = false
 }
 
@@ -339,31 +478,28 @@ async function handleImportNeo4j() {
   if (!store.activeRunId) return
   importing.value = true
   try {
-    // 1. Validate preview to refresh validatedPreviewVersion guardrail
     const valRes = await workflowApi.validatePreview(store.activeRunId)
     if (valRes.summaryByState) {
       statsByState.value = valRes.summaryByState
     }
     if (!valRes.valid || valRes.blockingCount > 0) {
-      ElMessage.warning(
-        `校验未通过：仍有 ${valRes.blockingCount} 条阻断项（错误/缺失端点/未决冲突），请先处理后再导入！`
-      )
+      ElMessage.warning(`还有 ${valRes.blockingCount} 项待确认数据，请先处理后再写入图谱`)
+      activeTab.value = 'todo'
       await loadPreviewAll()
       return
     }
 
-    // 2. Idempotent import into Neo4j
     const idempKey = `imp_${store.activeRunId}_v${valRes.previewVersion}`
     const importRes = await workflowApi.importToNeo4j(store.activeRunId, idempKey)
     await store.refreshRun(store.activeRunId, true)
     await store.refreshMetrics()
     const s = importRes.importSummary
     ElMessage.success(
-      `🚀 幂等入图成功！新建节点 ${s.entitiesCreated ?? 0}、更新 ${s.entitiesUpdated ?? 0}、关系 ${s.relationsCreated ?? 0}（耗时 ${s.durationMs ?? 0}ms）`
+      `图谱写入完成：新增 ${s.entitiesCreated ?? 0} 个对象、更新 ${s.entitiesUpdated ?? 0} 个对象、写入 ${s.relationsCreated ?? 0} 条关系`
     )
     store.setStep(4)
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '幂等导入 Neo4j 失败')
+    ElMessage.error(err instanceof Error ? err.message : '写入知识图谱失败')
   } finally {
     importing.value = false
   }
@@ -382,328 +518,464 @@ watch(
   ([runId, status]) => {
     if (!runId) return
     if (status === 'WAITING_DATA_REVIEW' || status === 'COMPLETED') {
-      profileExpanded.value = false
       void loadPreviewAll()
     }
   },
   { immediate: true }
 )
-
-watch([filterState, filterKind], () => {
-  void loadPreviewList()
-})
 </script>
 
 <template>
   <div class="step3-page">
-    <!-- Collapsible Extraction Profile Card -->
-    <section class="profile-card kg-card">
-      <div class="profile-header" @click="profileExpanded = !profileExpanded">
-        <div class="ph-left">
-          <el-icon>
-            <CaretBottom v-if="profileExpanded" />
-            <CaretRight v-else />
-          </el-icon>
-          <span class="ph-title">⚙️ 抽取规则配置（Extraction Profile）</span>
-          <span v-if="!profileExpanded" class="ph-summary">
-            严格模式:{{ profile.strictSchemaMode ? '开' : '关' }} · 派生推理:{{ profile.enableDerivedRelations ? '开' : '关' }} · {{ profile.customInstructions.slice(0, 32) }}...
+    <!-- Single Compressed Top Bar: 2 Focus Tabs + Right Actions -->
+    <div class="step3-topbar">
+      <div class="tabs-group">
+        <button
+          type="button"
+          class="focus-tab"
+          :class="{ active: activeTab === 'todo' }"
+          @click="activeTab = 'todo'"
+        >
+          <span>待我处理</span>
+          <span class="tab-count" :class="{ warn: blockingCount > 0 }">
+            {{ blockingCount }}
           </span>
-        </div>
-        <div class="ph-right" @click.stop>
-          <el-switch
-            v-model="forceReextract"
-            size="small"
-            active-text="强制重抽"
-            style="margin-right: 8px"
-          />
-          <el-button
-            type="primary"
-            size="small"
-            :loading="extracting || isExtractingStage"
-            :disabled="!store.activeRunId"
-            @click="handleStartExtract"
-          >
-            {{ records.length > 0 ? '🔄 重新执行批量抽取' : '⚡ 启动阶段 2 批量抽取' }}
+        </button>
+
+        <button
+          type="button"
+          class="focus-tab"
+          :class="{ active: activeTab === 'all' }"
+          @click="activeTab = 'all'"
+        >
+          <span>全部数据</span>
+          <span class="tab-count">{{ totalRecords || allRecords.length }}</span>
+        </button>
+      </div>
+
+      <div class="topbar-actions">
+        <el-dropdown
+          v-if="allRecords.length > 0 && (hasConflicts || hasMissingEndpoints || hasErrors)"
+          trigger="click"
+          @command="(cmd: BatchActionType) => handleBatchCommand(cmd)"
+        >
+          <el-button size="default" :loading="batchBusy">
+            批量处理
+            <el-icon style="margin-left: 4px"><ArrowDown /></el-icon>
           </el-button>
-        </div>
-      </div>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item v-if="hasMissingEndpoints" command="COMPLETE_MISSING_ENDPOINTS">
+                一键补全缺失对象
+              </el-dropdown-item>
+              <el-dropdown-item v-if="hasConflicts" command="DEDUPLICATE">
+                合并重复记录
+              </el-dropdown-item>
+              <el-dropdown-item v-if="hasConflicts" command="UPDATE_EXISTING">
+                冲突项全部采用新值
+              </el-dropdown-item>
+              <el-dropdown-item v-if="hasConflicts" command="SKIP_EXISTING">
+                冲突项全部保留原值
+              </el-dropdown-item>
+              <el-dropdown-item v-if="hasErrors" command="SKIP_INVALID" divided>
+                跳过校验错误项
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
 
-      <div v-show="profileExpanded" class="profile-body">
-        <div class="preset-row">
-          <span class="preset-lbl">一键预设模板：</span>
-          <button
-            v-for="preset in EXTRACTION_PRESETS"
-            :key="preset.id"
-            type="button"
-            class="preset-chip"
-            @click="applyPreset(preset.id)"
-          >
-            <strong>{{ preset.name }}</strong>
-            <span class="preset-tag">{{ preset.tag }}</span>
-          </button>
-        </div>
+        <el-button size="default" :icon="Setting" @click="rulesDrawerOpen = true">
+          抽取规则与重抽
+        </el-button>
 
-        <div class="profile-grid">
-          <el-input
-            v-model="profile.customInstructions"
-            type="textarea"
-            :rows="2"
-            placeholder="使用自然语言描述领域抽取偏好、数值单位保留要求、冲突标记规则..."
-          />
-          <div class="profile-switches">
-            <el-checkbox v-model="profile.strictSchemaMode">严格遵循已发布 Schema</el-checkbox>
-            <el-checkbox v-model="profile.enableDerivedRelations">开启隐含派生关系推理（✦ DERIVED）</el-checkbox>
-            <el-button size="small" :loading="savingProfile" @click="saveProfile(false)">
-              仅保存规则
+        <el-tooltip
+          :disabled="canImport"
+          :content="
+            blockingCount > 0
+              ? `还差 ${blockingCount} 项待确认，处理完即可写入图谱`
+              : '请先执行数据抽取'
+          "
+        >
+          <span>
+            <el-button
+              type="primary"
+              size="default"
+              :disabled="!canImport"
+              :loading="importing || isImportingStage"
+              @click="handleImportNeo4j"
+            >
+              <span>{{ store.activeRun?.status === 'COMPLETED' ? '重新写入图谱' : '确认无误，写入图谱' }}</span>
+              <el-icon style="margin-left: 5px"><Right /></el-icon>
             </el-button>
-          </div>
-        </div>
+          </span>
+        </el-tooltip>
       </div>
-    </section>
+    </div>
 
-    <!-- Snapshot Token-Saving Banner -->
-    <div v-if="snapshotReusedText" class="snapshot-banner">
-      <span>🌿 {{ snapshotReusedText }}</span>
+    <!-- Single-Line Cache Reuse Hint -->
+    <div v-if="snapshotReusedText" class="snapshot-strip">
+      <el-icon><CircleCheck /></el-icon>
+      <span>{{ snapshotReusedText }}</span>
     </div>
 
     <!-- Extracting Status Banner -->
     <StatusBanner
       v-if="isExtractingStage"
       tone="info"
-      status-text="ExtractionAgent 与 QualityCriticAgent 正在批量抽取与冲突体检..."
-      reason-text="正在按切块并行抽取实体/三元组，并跨文档核对多口径数值差异与缺失端点"
-      next-step-text="可在右侧 SSE 思维流实时观察每批抽取耗时，完成后自动挂起至断点 2"
+      message="正在从文档中抽取对象与关系，并自动排查跨文档口径冲突和缺失关联，请稍候..."
       compact
     />
 
-    <!-- Gate Warning Banner when blocking > 0 -->
-    <StatusBanner
-      v-else-if="records.length > 0 && blockingCount > 0"
-      tone="warning"
-      :status-text="`入图门禁已锁定：当前还有 ${blockingCount} 条待决阻断项`"
-      :reason-text="`包含校验错误 ${statsByState.ERROR ?? 0} 条、缺失端点 ${statsByState.MISSING_ENDPOINT ?? 0} 条、多口径/库内冲突 ${statsByState.CONFLICT ?? 0} 条`"
-      next-step-text="请点击置顶的高亮行打开右侧抽屉核对原文并裁决，或使用工具栏一键批量治理"
-      compact
-    />
-
-    <!-- Sticky Gate Toolbar -->
-    <section class="gate-toolbar kg-card">
-      <div class="toolbar-row">
-        <!-- 6-State Filter Capsules -->
-        <div class="state-filters">
-          <button
-            type="button"
-            class="filter-pill"
-            :class="{ active: filterState === '' }"
-            @click="filterState = ''"
-          >
-            全部 <span class="kg-mono">{{ totalRecords }}</span>
-          </button>
-          <button
-            v-for="st in REVIEW_STATE_ORDER"
-            :key="st"
-            type="button"
-            class="filter-pill"
-            :class="{ active: filterState === st }"
-            :style="{
-              '--fg': REVIEW_STATE_META[st].color,
-              '--bg': REVIEW_STATE_META[st].bg,
-              '--bd': REVIEW_STATE_META[st].border
-            }"
-            @click="filterState = filterState === st ? '' : st"
-          >
-            {{ REVIEW_STATE_META[st].symbol }} {{ REVIEW_STATE_META[st].shortLabel }}
-            <span class="kg-mono">{{ statsByState[st] ?? 0 }}</span>
-          </button>
+    <!-- Tab 1: Focused 760px Review Task Card Stream -->
+    <div v-if="activeTab === 'todo'" v-loading="loadingPreview" class="todo-stage">
+      <!-- No Extraction Yet -->
+      <div v-if="!isExtractingStage && allRecords.length === 0" class="empty-hero">
+        <div class="empty-title">尚未生成候选图谱数据</div>
+        <div class="empty-sub">
+          确认概念结构后，系统会自动抽取文档中的对象、属性与关系，并将存在冲突或缺失的条目集中展示在这里。
         </div>
+        <el-button
+          type="primary"
+          size="large"
+          :loading="extracting"
+          :disabled="!store.activeRunId"
+          @click="handleStartExtract"
+        >
+          <span>开始抽取数据</span>
+          <el-icon style="margin-left: 5px"><Right /></el-icon>
+        </el-button>
+      </div>
 
-        <!-- View Mode Toggle & Primary Import CTA -->
-        <div class="toolbar-right">
-          <el-radio-group v-model="viewMode" size="small">
-            <el-radio-button value="list">
-              <el-icon style="vertical-align: -2px"><List /></el-icon> 列表视图
-            </el-radio-button>
-            <el-radio-button value="graph">
-              <el-icon style="vertical-align: -2px"><Share /></el-icon> G6 图谱视图
-            </el-radio-button>
-          </el-radio-group>
-
-          <el-tooltip
-            :disabled="canImport"
-            :content="
-              blockingCount > 0
-                ? `还有 ${blockingCount} 条错误/缺失端点/冲突未处理，清零后自动解锁幂等入图`
-                : '请先执行阶段 2 批量抽取'
-            "
+      <!-- All Cleared State -->
+      <div v-else-if="todoRecords.length === 0" class="empty-hero done">
+        <div class="done-icon">
+          <el-icon><CircleCheck /></el-icon>
+        </div>
+        <div class="empty-title">所有待确认项均已处理完毕</div>
+        <div class="empty-sub">
+          当前共 {{ totalRecords || allRecords.length }} 条候选数据，没有未决冲突或缺失对象，可以放心写入知识图谱。
+        </div>
+        <div class="done-actions">
+          <el-button
+            v-if="store.activeRun?.status !== 'COMPLETED'"
+            type="primary"
+            size="large"
+            :loading="importing"
+            @click="handleImportNeo4j"
           >
-            <span>
-              <el-button
-                type="primary"
-                size="default"
-                :icon="Upload"
-                :disabled="!canImport"
-                :loading="importing || isImportingStage"
-                @click="handleImportNeo4j"
-              >
-                🚀 幂等导入 Neo4j
-              </el-button>
-            </span>
-          </el-tooltip>
+            <span>确认无误，写入图谱</span>
+            <el-icon style="margin-left: 5px"><Right /></el-icon>
+          </el-button>
+          <el-button
+            v-else
+            type="primary"
+            size="large"
+            @click="store.setStep(4)"
+          >
+            <span>进入图谱探索与问答</span>
+            <el-icon style="margin-left: 5px"><Right /></el-icon>
+          </el-button>
+          <el-button size="large" plain @click="activeTab = 'all'">
+            查看全部 {{ totalRecords || allRecords.length }} 条数据
+          </el-button>
         </div>
       </div>
 
-      <!-- Second Row: Kind, Search & Batch Actions -->
-      <div class="toolbar-row sub">
-        <div class="search-controls">
-          <el-select v-model="filterKind" size="small" style="width: 112px" placeholder="全部类型">
-            <el-option label="实体+关系" value="" />
-            <el-option label="仅实体" value="ENTITY" />
+      <!-- Centered 760px Task Cards -->
+      <div v-else class="todo-stream">
+        <div class="todo-stream-head">
+          <span class="todo-lead">逐项确认以下差异与缺失，清零后即可安全写入知识图谱</span>
+          <span class="todo-counter">剩余 {{ todoRecords.length }} 项待确认</span>
+        </div>
+
+        <transition-group name="card-fade" tag="div" class="todo-cards">
+          <article
+            v-for="rec in todoRecords"
+            :key="rec.id"
+            class="task-card kg-card"
+            :class="`state-${rec.reviewState.toLowerCase()}`"
+          >
+            <!-- Card Top Meta -->
+            <div class="tc-head">
+              <div class="tc-head-left">
+                <span
+                  class="state-badge"
+                  :style="{
+                    color: REVIEW_STATE_META[rec.reviewState].color,
+                    backgroundColor: REVIEW_STATE_META[rec.reviewState].bg,
+                    borderColor: REVIEW_STATE_META[rec.reviewState].border
+                  }"
+                >
+                  {{ REVIEW_STATE_META[rec.reviewState].label }}
+                </span>
+                <span class="tc-type">{{ recordTypeName(rec) }}</span>
+                <span v-if="formatConflictType(rec.conflictType)" class="tc-sub-tag">
+                  {{ formatConflictType(rec.conflictType) }}
+                </span>
+              </div>
+              <el-button size="small" link type="primary" @click="openRecordDrawer(rec)">
+                详细编辑
+              </el-button>
+            </div>
+
+            <div class="tc-title">{{ recordTitle(rec) }}</div>
+
+            <!-- Case A: CONFLICT -> Side-by-Side Comparison + Inline Highlight + Instant Verdict -->
+            <template v-if="rec.reviewState === 'CONFLICT'">
+              <div
+                v-for="diff in extractConflictDiffs(rec)"
+                :key="diff.field"
+                class="conflict-compare"
+              >
+                <div class="cc-field-label">
+                  冲突字段：<strong>{{ getPropertyDisplayName(diff.field) }}</strong>
+                </div>
+                <div class="cc-cards">
+                  <div class="cc-side">
+                    <div class="cc-source">{{ diff.oldSource || '原值口径' }}</div>
+                    <div class="cc-value">{{ diff.oldValue }}</div>
+                    <el-button
+                      size="default"
+                      plain
+                      :loading="resolvingId === rec.id"
+                      @click="resolveConflictChoice(rec, diff.field, diff.oldValue, '保留原值')"
+                    >
+                      保留原值 ({{ diff.oldValue }})
+                    </el-button>
+                  </div>
+
+                  <div class="cc-side recommended">
+                    <div class="cc-source">{{ diff.newSource || '新文档口径' }}</div>
+                    <div class="cc-value primary">{{ diff.newValue }}</div>
+                    <el-button
+                      size="default"
+                      type="primary"
+                      :loading="resolvingId === rec.id"
+                      @click="resolveConflictChoice(rec, diff.field, diff.newValue, '采用新值')"
+                    >
+                      采用新值 ({{ diff.newValue }})
+                    </el-button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Fallback if conflict has no structured diff pair -->
+              <div v-if="extractConflictDiffs(rec).length === 0" class="generic-conflict-row">
+                <div class="generic-msg">
+                  {{ rec.validationErrors?.[0] || '该条目与已有记录存在差异，请打开详情核对后确认。' }}
+                </div>
+                <div class="generic-acts">
+                  <el-button type="primary" size="small" @click="openRecordDrawer(rec)">
+                    核对并裁决
+                  </el-button>
+                  <el-button size="small" @click="handleQuickSkip(rec)">跳过不写入</el-button>
+                </div>
+              </div>
+
+              <!-- Clean Evidence Excerpts with Yellow Highlight -->
+              <div v-if="(rec.sourceLocators?.length || 0) > 0" class="tc-evidences">
+                <div
+                  v-for="(loc, idx) in (rec.sourceLocators || []).slice(0, 2)"
+                  :key="idx"
+                  class="tc-ev-item"
+                >
+                  <div class="tc-ev-meta">
+                    <span class="ev-file">{{ loc.filename || `来源文档 ${idx + 1}` }}</span>
+                    <span class="ev-pos">
+                      第 {{ loc.pageStart ?? 1 }} 页 · 第 {{ loc.lineStart ?? 1 }}-{{ loc.lineEnd ?? loc.lineStart ?? 1 }} 行
+                    </span>
+                  </div>
+                  <div
+                    class="tc-ev-text"
+                    v-html="
+                      highlightEvidenceText(
+                        loc.quote || loc.snippet || '',
+                        recordSnippets(rec),
+                        true
+                      )
+                    "
+                  />
+                </div>
+              </div>
+
+              <!-- Quick Reason Pills -->
+              <div class="tc-reason-bar">
+                <span class="reason-lbl">裁决理由：</span>
+                <button
+                  v-for="reason in QUICK_REVIEW_REASONS.slice(0, 3)"
+                  :key="reason"
+                  type="button"
+                  class="reason-chip"
+                  :class="{ active: cardReasons[rec.id] === reason }"
+                  @click="cardReasons[rec.id] = cardReasons[rec.id] === reason ? '' : reason"
+                >
+                  {{ reason }}
+                </button>
+              </div>
+            </template>
+
+            <!-- Case B: MISSING_ENDPOINT -->
+            <template v-else-if="rec.reviewState === 'MISSING_ENDPOINT'">
+              <div class="plain-tip warn">
+                <el-icon><WarningFilled /></el-icon>
+                <span>
+                  这条关系引用的「{{ rec.sourcePrimaryKey || rec.targetPrimaryKey }}」尚未出现在对象列表中，补全后即可连成完整链路。
+                </span>
+              </div>
+              <div class="tc-actions">
+                <el-button
+                  type="primary"
+                  size="default"
+                  :loading="batchBusy"
+                  @click="handleBatchAction('COMPLETE_MISSING_ENDPOINTS', '一键补全缺失对象')"
+                >
+                  一键补全缺失对象
+                </el-button>
+                <el-button size="default" plain @click="handleQuickSkip(rec)">
+                  跳过这条关系
+                </el-button>
+              </div>
+            </template>
+
+            <!-- Case C: ERROR -->
+            <template v-else>
+              <div class="plain-tip err">
+                <el-icon><WarningFilled /></el-icon>
+                <span>{{ rec.validationErrors?.[0] || '该条目缺少必填字段或不符合结构要求。' }}</span>
+              </div>
+              <div class="tc-actions">
+                <el-button type="primary" size="default" @click="openRecordDrawer(rec)">
+                  编辑修正
+                </el-button>
+                <el-button size="default" plain @click="handleQuickSkip(rec)">
+                  跳过不写入
+                </el-button>
+              </div>
+            </template>
+          </article>
+        </transition-group>
+      </div>
+    </div>
+
+    <!-- Tab 2: All Data (Light Filter + List / Graph Switch) -->
+    <section v-else class="all-stage kg-card">
+      <div class="all-toolbar">
+        <div class="all-filters">
+          <el-select v-model="filterState" size="small" style="width: 120px" placeholder="全部状态">
+            <el-option label="全部状态" value="ALL" />
+            <el-option
+              v-for="st in REVIEW_STATE_ORDER"
+              :key="st"
+              :label="`${REVIEW_STATE_META[st].label} (${statsByState[st] ?? 0})`"
+              :value="st"
+            />
+          </el-select>
+
+          <el-select v-model="filterKind" size="small" style="width: 112px" placeholder="对象与关系">
+            <el-option label="对象与关系" value="ALL" />
+            <el-option label="仅对象" value="ENTITY" />
             <el-option label="仅关系" value="RELATIONSHIP" />
           </el-select>
+
           <el-input
             v-model="keyword"
             size="small"
             clearable
-            placeholder="搜索名称、标签或冲突说明..."
+            placeholder="搜索名称、类型或属性..."
             style="width: 220px"
-            @keyup.enter="loadPreviewList"
-            @clear="loadPreviewList"
           >
             <template #prefix>
               <el-icon><Search /></el-icon>
             </template>
           </el-input>
+
           <el-button size="small" :icon="Refresh" @click="loadPreviewAll">刷新</el-button>
         </div>
 
-        <div class="batch-actions">
-          <el-button
-            size="small"
-            plain
-            :loading="batchBusy"
-            @click="handleBatchAction('DEDUPLICATE', '一键去重合并')"
-          >
-            一键去重合并
+        <div class="all-right">
+          <el-button size="small" plain :icon="Plus" @click="createDialogOpen = true">
+            手工补充
           </el-button>
-          <el-button
-            size="small"
-            plain
-            :loading="batchBusy"
-            @click="handleBatchAction('UPDATE_EXISTING', '批量 UPDATE 已有')"
-          >
-            批量 UPDATE 已有
-          </el-button>
-          <el-button
-            size="small"
-            plain
-            :loading="batchBusy"
-            @click="handleBatchAction('SKIP_EXISTING', '批量 SKIP 已有')"
-          >
-            批量 SKIP 已有
-          </el-button>
-          <el-button
-            size="small"
-            type="danger"
-            plain
-            :loading="batchBusy"
-            @click="handleBatchAction('COMPLETE_MISSING_ENDPOINTS', '一键补全缺失端点')"
-          >
-            一键补全缺失端点
-          </el-button>
-          <el-button size="small" type="primary" plain :icon="Plus" @click="createDialogOpen = true">
-            手工新增
-          </el-button>
+
+          <el-radio-group v-model="viewMode" size="small">
+            <el-radio-button value="list">
+              <el-icon style="vertical-align: -2px"><List /></el-icon> 列表
+            </el-radio-button>
+            <el-radio-button value="graph">
+              <el-icon style="vertical-align: -2px"><Share /></el-icon> 预览图谱
+            </el-radio-button>
+          </el-radio-group>
         </div>
       </div>
-    </section>
 
-    <!-- Main Review Area: List View (default) or G6 Graph View -->
-    <section class="review-main kg-card">
       <div v-if="viewMode === 'list'" v-loading="loadingPreview" class="table-wrap">
         <el-table
-          :data="sortedRecords"
+          :data="filteredAllRecords"
           height="100%"
-          stripe
           row-key="id"
           @row-click="openRecordDrawer"
         >
-          <el-table-column label="状态" width="112">
+          <el-table-column label="状态" width="110">
             <template #default="{ row }">
               <span
                 class="state-badge"
                 :style="{
                   color: (REVIEW_STATE_META[row.reviewState as ReviewState] || REVIEW_STATE_META.READY).color,
                   backgroundColor: (REVIEW_STATE_META[row.reviewState as ReviewState] || REVIEW_STATE_META.READY).bg,
-                  borderColor: (REVIEW_STATE_META[row.reviewState as ReviewState] || REVIEW_STATE_META.READY).border,
-                  opacity: (REVIEW_STATE_META[row.reviewState as ReviewState] || REVIEW_STATE_META.READY).opacity
+                  borderColor: (REVIEW_STATE_META[row.reviewState as ReviewState] || REVIEW_STATE_META.READY).border
                 }"
               >
-                {{ (REVIEW_STATE_META[row.reviewState as ReviewState] || REVIEW_STATE_META.READY).symbol }}
                 {{ (REVIEW_STATE_META[row.reviewState as ReviewState] || REVIEW_STATE_META.READY).label }}
               </span>
             </template>
           </el-table-column>
 
-          <el-table-column label="类别 / 标签" width="160">
+          <el-table-column label="分类" width="146">
             <template #default="{ row }">
               <div class="kind-cell">
-                <el-tag size="small" :type="row.kind === 'ENTITY' ? 'primary' : 'info'" effect="plain">
-                  {{ row.kind === 'ENTITY' ? '实体' : '关系' }}
-                </el-tag>
-                <span class="label-code kg-mono">{{ row.label }}</span>
+                <span class="kind-dot" :class="row.kind === 'ENTITY' ? 'ent' : 'rel'" />
+                <span class="kind-cn">{{ recordTypeName(row) }}</span>
               </div>
             </template>
           </el-table-column>
 
-          <el-table-column label="核心标识 / 三元组" min-width="220">
+          <el-table-column label="名称 / 关系链路" min-width="230">
             <template #default="{ row }">
-              <div v-if="row.kind === 'ENTITY'" class="pk-text">{{ row.primaryKey }}</div>
-              <div v-else class="triple-text kg-mono">
-                {{ row.sourcePrimaryKey || '?' }} → {{ row.targetPrimaryKey || '?' }}
-              </div>
+              <div class="pk-text">{{ recordTitle(row) }}</div>
             </template>
           </el-table-column>
 
-          <el-table-column label="冲突 Diff / 关键属性摘要" min-width="280">
+          <el-table-column label="关键属性 / 说明" min-width="240">
             <template #default="{ row }">
               <div v-if="row.reviewState === 'CONFLICT' && extractConflictDiffs(row).length > 0" class="inline-diffs">
-                <div
+                <span
                   v-for="diff in extractConflictDiffs(row)"
                   :key="diff.field"
                   class="diff-pill"
                 >
-                  <span class="kg-mono df-name">{{ diff.field }}:</span>
-                  <span class="df-old">{{ diff.oldValue }}</span>
-                  <span class="df-arrow">→</span>
-                  <span class="df-new">{{ diff.newValue }}</span>
-                </div>
+                  {{ getPropertyDisplayName(diff.field) }}：{{ diff.oldValue }} vs {{ diff.newValue }}
+                </span>
               </div>
               <div v-else-if="row.validationErrors?.length" class="inline-err">
                 {{ row.validationErrors[0] }}
               </div>
               <div v-else class="prop-preview">
-                {{
-                  Object.entries(row.properties || {})
-                    .filter(([k]) => !k.startsWith('_'))
-                    .slice(0, 3)
-                    .map(([k, v]) => `${k}: ${v}`)
-                    .join(' · ') || '-'
-                }}
+                {{ readablePropsSummary(row) }}
               </div>
             </template>
           </el-table-column>
 
-          <el-table-column label="来源" width="90" align="center">
+          <el-table-column label="写入方式" width="100">
             <template #default="{ row }">
-              <span class="src-count kg-mono">{{ row.sourceLocators?.length || row.rawEvidence?.length || 0 }} 处</span>
+              <span class="action-text">{{ formatImportAction(row.importAction) }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column label="操作" width="160" fixed="right">
+          <el-table-column label="操作" width="136" fixed="right">
             <template #default="{ row }">
               <div class="row-actions" @click.stop>
                 <el-button size="small" type="primary" link @click="openRecordDrawer(row)">
-                  核对溯源
+                  核对
                 </el-button>
                 <el-button
                   v-if="row.reviewState !== 'SKIPPED'"
@@ -730,59 +1002,144 @@ watch([filterState, filterKind], () => {
         <PreviewGraphCanvas
           :nodes="graphNodes"
           :edges="graphEdges"
+          :schema="store.activeSchema"
           :selected-record-id="activeRecord?.id ?? null"
           @select-record="handleGraphSelectRecord"
         />
       </div>
     </section>
 
-    <!-- Right 480px Review Drawer -->
+    <!-- Hidden Drawer: Extraction Rules & Re-extract -->
+    <el-drawer v-model="rulesDrawerOpen" title="抽取规则与重新抽取" size="460px">
+      <div class="rules-drawer-body">
+        <div class="rd-section">
+          <div class="rd-title">推荐场景模板</div>
+          <div class="preset-list">
+            <button
+              v-for="preset in EXTRACTION_PRESETS"
+              :key="preset.id"
+              type="button"
+              class="preset-card"
+              @click="applyPreset(preset.id)"
+            >
+              <div class="preset-top">
+                <strong>{{ preset.name }}</strong>
+                <span class="preset-tag">{{ preset.tag }}</span>
+              </div>
+              <div class="preset-desc">{{ preset.description }}</div>
+            </button>
+          </div>
+        </div>
+
+        <div class="rd-section">
+          <div class="rd-title">自定义抽取要求</div>
+          <el-input
+            v-model="profile.customInstructions"
+            type="textarea"
+            :rows="4"
+            placeholder="用自然语言说明需要保留的单位、冲突检测偏好或重点关注的信息..."
+          />
+        </div>
+
+        <div class="rd-section switches">
+          <el-checkbox v-model="profile.strictSchemaMode">
+            严格按照已确认的概念结构抽取
+          </el-checkbox>
+          <el-checkbox v-model="profile.enableDerivedRelations">
+            自动补充上下文隐含关系（标注为推理补充）
+          </el-checkbox>
+          <el-checkbox v-model="forceReextract">
+            忽略历史快照缓存，强制重新抽取
+          </el-checkbox>
+        </div>
+
+        <div class="rd-footer">
+          <el-button :loading="savingProfile" @click="saveProfile(false)">仅保存规则</el-button>
+          <el-button
+            type="primary"
+            :icon="Check"
+            :loading="extracting || isExtractingStage"
+            :disabled="!store.activeRunId"
+            @click="handleStartExtract"
+          >
+            应用规则并重新抽取
+          </el-button>
+        </div>
+      </div>
+    </el-drawer>
+
+    <!-- Record Detail Review Drawer -->
     <RecordReviewDrawer
       v-if="store.activeRunId"
       v-model="drawerOpen"
       :run-id="store.activeRunId"
       :record="activeRecord"
+      :schema="store.activeSchema"
       @updated="loadPreviewAll"
       @complete-missing-endpoint="handleCompleteMissingSingle"
     />
 
     <!-- Manual Add Candidate Record Dialog -->
-    <el-dialog v-model="createDialogOpen" title="➕ 手工新增候选实体或关系" width="480px">
-      <el-form label-width="96px" size="default">
-        <el-form-item label="记录类型">
+    <el-dialog v-model="createDialogOpen" title="手工补充候选数据" width="460px">
+      <el-form label-position="top">
+        <el-form-item label="数据类型">
           <el-radio-group v-model="newRecordForm.kind">
-            <el-radio-button value="ENTITY">实体 (ENTITY)</el-radio-button>
-            <el-radio-button value="RELATIONSHIP">关系 (RELATIONSHIP)</el-radio-button>
+            <el-radio-button value="ENTITY">对象</el-radio-button>
+            <el-radio-button value="RELATIONSHIP">关系</el-radio-button>
           </el-radio-group>
         </el-form-item>
-        <el-form-item :label="newRecordForm.kind === 'ENTITY' ? '实体标签' : '关系类型'" required>
-          <el-input v-model="newRecordForm.label" placeholder="如 StorageStation / CONNECTS_TO" class="kg-mono" />
+        <el-form-item :label="newRecordForm.kind === 'ENTITY' ? '所属概念' : '关系类型'" required>
+          <el-select
+            v-if="newRecordForm.kind === 'ENTITY' && store.activeSchema?.entityTypes?.length"
+            v-model="newRecordForm.label"
+            filterable
+            allow-create
+            style="width: 100%"
+            placeholder="选择概念类型"
+          >
+            <el-option
+              v-for="e in store.activeSchema.entityTypes"
+              :key="e.label"
+              :label="getEntityDisplayName(e.label, store.activeSchema)"
+              :value="e.label"
+            />
+          </el-select>
+          <el-select
+            v-else-if="newRecordForm.kind === 'RELATIONSHIP' && store.activeSchema?.relationTypes?.length"
+            v-model="newRecordForm.label"
+            filterable
+            allow-create
+            style="width: 100%"
+            placeholder="选择关系类型"
+          >
+            <el-option
+              v-for="r in store.activeSchema.relationTypes"
+              :key="r.type"
+              :label="getRelationDisplayName(r.type, store.activeSchema)"
+              :value="r.type"
+            />
+          </el-select>
+          <el-input v-else v-model="newRecordForm.label" placeholder="输入类型名称" />
         </el-form-item>
-        <el-form-item label="业务主键名" required>
-          <el-input v-model="newRecordForm.primaryKey" placeholder="如 星海一号磷酸铁锂储能站" />
+        <el-form-item label="对象名称" required>
+          <el-input v-model="newRecordForm.primaryKey" placeholder="例如：星海一号磷酸铁锂储能站" />
         </el-form-item>
         <template v-if="newRecordForm.kind === 'RELATIONSHIP'">
-          <el-form-item label="起点标签/主键">
-            <div style="display: flex; gap: 6px; width: 100%">
-              <el-input v-model="newRecordForm.sourceLabel" placeholder="起点 Label" />
-              <el-input v-model="newRecordForm.sourcePrimaryKey" placeholder="起点主键" />
-            </div>
+          <el-form-item label="起点对象名称">
+            <el-input v-model="newRecordForm.sourcePrimaryKey" placeholder="输入起点对象名称" />
           </el-form-item>
-          <el-form-item label="终点标签/主键">
-            <div style="display: flex; gap: 6px; width: 100%">
-              <el-input v-model="newRecordForm.targetLabel" placeholder="终点 Label" />
-              <el-input v-model="newRecordForm.targetPrimaryKey" placeholder="终点主键" />
-            </div>
+          <el-form-item label="终点对象名称">
+            <el-input v-model="newRecordForm.targetPrimaryKey" placeholder="输入终点对象名称" />
           </el-form-item>
         </template>
-        <el-form-item label="属性 JSON">
-          <el-input v-model="newRecordForm.propsJson" type="textarea" :rows="4" class="kg-mono" />
+        <el-form-item label="附加属性（JSON）">
+          <el-input v-model="newRecordForm.propsJson" type="textarea" :rows="3" class="kg-mono" />
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="createDialogOpen = false">取消</el-button>
         <el-button type="primary" :loading="creatingRecord" @click="handleCreateManualRecord">
-          确认新增
+          确认添加
         </el-button>
       </template>
     </el-dialog>
@@ -792,220 +1149,462 @@ watch([filterState, filterKind], () => {
 <style scoped>
 .step3-page {
   height: 100%;
-  padding: 12px 16px;
+  padding: 12px 20px 16px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   overflow: hidden;
 }
 
-.profile-card {
+.step3-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
   flex-shrink: 0;
-  overflow: hidden;
 }
 
-.profile-header {
-  padding: 9px 14px;
+.tabs-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: #e2e8f0;
+}
+
+.focus-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--kg-text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  font-family: inherit;
+}
+
+.focus-tab.active {
+  background: #ffffff;
+  color: var(--kg-text-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+.tab-count {
+  font-size: 11.5px;
+  padding: 0 7px;
+  height: 18px;
+  line-height: 18px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: var(--kg-text-secondary);
+  font-weight: 600;
+}
+
+.tab-count.warn {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.snapshot-strip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  background: #ecfdf5;
+  border: 1px solid #bbf7d0;
+  color: #065f46;
+  font-size: 12.5px;
+  flex-shrink: 0;
+}
+
+/* ===== Tab 1: Centered 760px Task Card Stream ===== */
+.todo-stage {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  justify-content: center;
+  padding: 8px 0 28px;
+}
+
+.empty-hero {
+  margin: auto;
+  max-width: 520px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 40px 24px;
+}
+
+.done-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  color: #059669;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 28px;
+}
+
+.empty-title {
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--kg-text-primary);
+}
+
+.empty-sub {
+  font-size: 13.5px;
+  color: var(--kg-text-secondary);
+  line-height: 1.65;
+}
+
+.done-actions {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.todo-stream {
+  width: 100%;
+  max-width: 760px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.todo-stream-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  cursor: pointer;
-  background: #f8fafc;
+  padding: 0 2px;
 }
 
-.ph-left {
+.todo-lead {
+  font-size: 13px;
+  color: var(--kg-text-secondary);
+}
+
+.todo-counter {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #b45309;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  padding: 2px 10px;
+  border-radius: 999px;
+}
+
+.todo-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.task-card {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: all 0.2s ease;
+}
+
+.task-card.state-conflict {
+  border-left: 3px solid #f59e0b;
+}
+
+.task-card.state-missing_endpoint,
+.task-card.state-error {
+  border-left: 3px solid #dc2626;
+}
+
+.tc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tc-head-left {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
+  flex-wrap: wrap;
 }
 
-.ph-title {
-  font-size: 13px;
+.state-badge {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+
+.tc-type {
+  font-size: 12px;
+  color: var(--kg-text-secondary);
+  background: #f1f5f9;
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+
+.tc-sub-tag {
+  font-size: 11.5px;
+  color: #b45309;
+}
+
+.tc-title {
+  font-size: 16px;
   font-weight: 700;
   color: var(--kg-text-primary);
-  white-space: nowrap;
 }
 
-.ph-summary {
-  font-size: 12px;
+.conflict-compare {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cc-field-label {
+  font-size: 12.5px;
+  color: var(--kg-text-secondary);
+}
+
+.cc-cards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.cc-side {
+  padding: 14px;
+  border-radius: 10px;
+  border: 1px solid var(--kg-border);
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cc-side.recommended {
+  border-color: #bfdbfe;
+  background: #f8fbff;
+}
+
+.cc-source {
+  font-size: 11.5px;
   color: var(--kg-text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.ph-right {
+.cc-value {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--kg-text-primary);
+}
+
+.cc-value.primary {
+  color: var(--kg-primary);
+}
+
+.generic-conflict-row {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #fffbeb;
+}
+
+.generic-msg {
+  font-size: 13px;
+  color: #92400e;
+}
+
+.generic-acts {
+  display: flex;
+  gap: 8px;
   flex-shrink: 0;
 }
 
-.profile-body {
-  padding: 10px 14px 12px;
-  border-top: 1px solid var(--kg-border);
+.tc-evidences {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-}
-
-.preset-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   gap: 8px;
 }
 
-.preset-lbl {
-  font-size: 12px;
+.tc-ev-item {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid var(--kg-border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tc-ev-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--kg-text-muted);
+}
+
+.ev-file {
   font-weight: 600;
   color: var(--kg-text-secondary);
 }
 
-.preset-chip {
-  display: inline-flex;
+.tc-ev-text {
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: #1e293b;
+  white-space: pre-wrap;
+}
+
+.tc-reason-bar {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
-  border-radius: 8px;
+}
+
+.reason-lbl {
+  font-size: 12px;
+  color: var(--kg-text-muted);
+}
+
+.reason-chip {
   border: 1px solid var(--kg-border);
   background: #ffffff;
-  font-size: 12px;
-  color: var(--kg-text-primary);
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.preset-chip:hover {
-  border-color: var(--kg-primary);
-  background: var(--kg-primary-soft);
-}
-
-.preset-tag {
-  font-size: 10px;
-  padding: 1px 6px;
+  color: var(--kg-text-secondary);
+  font-size: 11.5px;
+  padding: 3px 10px;
   border-radius: 999px;
-  background: #eff6ff;
-  color: var(--kg-primary);
-}
-
-.profile-grid {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 12px;
-  align-items: center;
-}
-
-.profile-switches {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  align-items: flex-start;
-}
-
-.snapshot-banner {
-  flex-shrink: 0;
-  padding: 8px 14px;
-  border-radius: 9px;
-  background: #ecfdf5;
-  border: 1px solid #a7f3d0;
-  color: #065f46;
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.gate-toolbar {
-  flex-shrink: 0;
-  padding: 10px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.toolbar-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.toolbar-row.sub {
-  padding-top: 8px;
-  border-top: 1px solid var(--kg-border);
-}
-
-.state-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.filter-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--bd, var(--kg-border));
-  background: var(--bg, #ffffff);
-  color: var(--fg, var(--kg-text-primary));
-  font-size: 12px;
-  font-weight: 600;
   cursor: pointer;
   transition: all 0.14s ease;
 }
 
-.filter-pill.active {
-  box-shadow: 0 0 0 2px var(--fg, var(--kg-primary));
+.reason-chip:hover {
+  border-color: var(--kg-primary);
+  color: var(--kg-primary);
 }
 
-.toolbar-right,
-.search-controls,
-.batch-actions {
+.reason-chip.active {
+  border-color: var(--kg-primary);
+  background: var(--kg-primary-soft);
+  color: var(--kg-primary);
+  font-weight: 600;
+}
+
+.plain-tip {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.plain-tip.warn {
+  background: #fffbeb;
+  color: #92400e;
+}
+
+.plain-tip.err {
+  background: #fef2f2;
+  color: #991b1b;
+}
+
+.tc-actions {
+  display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.review-main {
+/* ===== Tab 2: All Data ===== */
+.all-stage {
   flex: 1;
   min-height: 0;
-  overflow: hidden;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+}
+
+.all-toolbar {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--kg-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.all-filters,
+.all-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .table-wrap,
 .graph-wrap {
   flex: 1;
   min-height: 0;
-  padding: 8px;
-}
-
-.state-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  font-size: 11px;
-  font-weight: 700;
-  white-space: nowrap;
+  overflow: hidden;
 }
 
 .kind-cell {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
 }
 
-.label-code {
-  font-size: 11.5px;
-  color: var(--kg-text-secondary);
+.kind-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+}
+
+.kind-dot.ent {
+  background: var(--kg-primary);
+}
+
+.kind-dot.rel {
+  background: #0d9488;
+}
+
+.kind-cn {
+  font-size: 13px;
+  color: var(--kg-text-primary);
 }
 
 .pk-text {
@@ -1014,72 +1613,130 @@ watch([filterState, filterKind], () => {
   color: var(--kg-text-primary);
 }
 
-.triple-text {
-  font-size: 12px;
-  color: var(--kg-primary);
-}
-
 .inline-diffs {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
 }
 
 .diff-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border-radius: 6px;
-  background: #fffbeb;
-  border: 1px solid #fcd34d;
   font-size: 12px;
-}
-
-.df-name {
   color: #92400e;
-  font-size: 11px;
-}
-
-.df-old {
-  color: #b45309;
-  text-decoration: line-through;
-}
-
-.df-arrow {
-  color: #d97706;
-  font-weight: 700;
-}
-
-.df-new {
-  color: #1d4ed8;
-  font-weight: 700;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  padding: 1px 8px;
+  border-radius: 6px;
 }
 
 .inline-err {
   font-size: 12px;
-  color: #dc2626;
+  color: #b91c1c;
 }
 
 .prop-preview {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--kg-text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.src-count {
-  font-size: 11px;
-  color: var(--kg-primary);
-  background: #eff6ff;
-  padding: 2px 6px;
-  border-radius: 6px;
+.action-text {
+  font-size: 12px;
+  color: var(--kg-text-secondary);
 }
 
 .row-actions {
   display: flex;
   align-items: center;
   gap: 4px;
+}
+
+/* ===== Rules Drawer ===== */
+.rules-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  height: 100%;
+}
+
+.rd-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rd-section.switches {
+  gap: 10px;
+}
+
+.rd-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--kg-text-primary);
+}
+
+.preset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.preset-card {
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--kg-border);
+  background: #ffffff;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  font-family: inherit;
+}
+
+.preset-card:hover {
+  border-color: var(--kg-primary);
+  background: var(--kg-primary-soft);
+}
+
+.preset-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--kg-text-primary);
+}
+
+.preset-tag {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #eff6ff;
+  color: var(--kg-primary);
+  font-weight: 600;
+}
+
+.preset-desc {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--kg-text-secondary);
+  line-height: 1.5;
+}
+
+.rd-footer {
+  margin-top: auto;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--kg-border);
+}
+
+.card-fade-leave-active {
+  transition: all 0.22s ease;
+}
+
+.card-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-8px);
 }
 </style>

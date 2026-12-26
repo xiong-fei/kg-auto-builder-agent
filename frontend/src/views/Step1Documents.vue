@@ -1,10 +1,21 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { UploadFilled, Search, Document, Lightning, Right } from '@element-plus/icons-vue'
+import {
+  UploadFilled,
+  Search,
+  Document,
+  Right,
+  Connection,
+  FolderOpened,
+  Reading,
+  Plus,
+  View
+} from '@element-plus/icons-vue'
 import { documentApi } from '@/api/document'
 import { useWorkbenchStore } from '@/stores/useWorkbenchStore'
-import { shortHash, highlightEvidenceText } from '@/utils/format'
+import { formatFileType } from '@/constants/theme'
+import { highlightEvidenceText } from '@/utils/format'
 import type { DocumentChunkVO, DocumentVO } from '@/types/kg'
 
 const store = useWorkbenchStore()
@@ -14,17 +25,18 @@ const loadingSamples = ref(false)
 const loadingChunks = ref(false)
 const startingRun = ref(false)
 
-const activeDocId = ref<number | null>(null)
+const previewDrawerOpen = ref(false)
+const previewDoc = ref<DocumentVO | null>(null)
 const chunks = ref<DocumentChunkVO[]>([])
 const chunkKeyword = ref('')
 const expandedChunkIds = ref<Set<number>>(new Set())
-const userGoal = ref('构建星海微电网综合能源枢纽知识图谱，重点关联站点、储能设备、故障场景、应急预案与运维专班')
+
+const showGoalInput = ref(false)
+const userGoal = ref('')
 const isDragging = ref(false)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 
-const activeDoc = computed(
-  () => store.documents.find((d) => d.id === activeDocId.value) ?? null
-)
+const hasDocuments = computed(() => store.documents.length > 0)
 
 const selectedDocs = computed(() =>
   store.documents.filter((d) => store.selectedDocIds.includes(d.id))
@@ -40,50 +52,44 @@ const filteredChunks = computed(() => {
   return chunks.value.filter(
     (c) =>
       c.content.toLowerCase().includes(kw) ||
-      `#${c.chunkIndex}`.includes(kw) ||
+      `第${c.chunkIndex + 1}段`.includes(kw) ||
       `p${c.pageStart}`.includes(kw)
   )
 })
+
+function docStatusLabel(status?: string): string {
+  const s = (status || '').toUpperCase()
+  if (!s || s === 'READY' || s === 'EMBEDDED' || s === 'COMPLETED') return '已就绪'
+  if (s === 'PROCESSING' || s === 'PENDING') return '处理中'
+  return '已接入'
+}
 
 async function ensureActiveProject(): Promise<number> {
   if (store.activeProjectId) return store.activeProjectId
   const created = await store.createProject({
     name: '星海微电网知识图谱',
     domain: '能源微电网',
-    description: '通用知识图谱自动构建 Agent 演示项目',
+    description: '知识图谱自动构建项目',
     graphStoreType: 'NEO4J'
   })
   return created.id
 }
 
-async function selectDocForPreview(doc: DocumentVO) {
-  activeDocId.value = doc.id
+async function openPreviewDrawer(doc: DocumentVO) {
+  previewDoc.value = doc
+  previewDrawerOpen.value = true
+  chunkKeyword.value = ''
   expandedChunkIds.value = new Set()
   loadingChunks.value = true
   try {
     chunks.value = await documentApi.listChunks(doc.id)
   } catch (err) {
     chunks.value = []
-    ElMessage.error(err instanceof Error ? err.message : '加载文档切片失败')
+    ElMessage.error(err instanceof Error ? err.message : '加载文档分段内容失败')
   } finally {
     loadingChunks.value = false
   }
 }
-
-watch(
-  () => store.documents,
-  (list) => {
-    if (list.length === 0) {
-      activeDocId.value = null
-      chunks.value = []
-      return
-    }
-    if (!activeDocId.value || !list.some((d) => d.id === activeDocId.value)) {
-      void selectDocForPreview(list[0])
-    }
-  },
-  { immediate: true }
-)
 
 function toggleDocSelection(docId: number, checked: boolean) {
   const set = new Set(store.selectedDocIds)
@@ -105,10 +111,7 @@ async function handleFilesUpload(fileList: FileList | File[]) {
     const uploaded = await documentApi.upload(pid, files)
     await store.fetchDocuments(pid)
     await store.refreshMetrics()
-    if (uploaded.length > 0) {
-      void selectDocForPreview(uploaded[0])
-    }
-    ElMessage.success(`成功接入 ${uploaded.length} 份文档并完成页/行锚点切块与 pgvector 向量化`)
+    ElMessage.success(`已导入 ${uploaded.length} 份文档，分段整理完成`)
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '文档上传失败')
   } finally {
@@ -139,12 +142,9 @@ async function handleLoadSamples() {
     await store.fetchDocuments(pid)
     await store.refreshMetrics()
     store.selectedDocIds = store.documents.map((d) => d.id)
-    if (loaded.length > 0) {
-      void selectDocForPreview(loaded[0])
-    }
-    ElMessage.success(`已一键载入 ${loaded.length} 篇星海微电网演示样例文档！`)
+    ElMessage.success(`已载入 ${loaded.length} 份星海微电网演示文档`)
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '载入演示样例失败')
+    ElMessage.error(err instanceof Error ? err.message : '载入样例文档失败')
   } finally {
     loadingSamples.value = false
   }
@@ -163,15 +163,15 @@ function isChunkExpanded(id: number): boolean {
 
 async function handleStartModeling() {
   if (store.selectedDocIds.length === 0) {
-    ElMessage.warning('请至少勾选 1 份文档后再启动自动建模 Agent')
+    ElMessage.warning('请先勾选至少 1 份文档')
     return
   }
   startingRun.value = true
   try {
     await store.startNewRun(store.selectedDocIds, userGoal.value.trim() || undefined)
-    ElMessage.success('SchemaDiscoveryAgent 已启动，正在分析文档并生成本体草稿...')
+    ElMessage.success('已开始分析文档结构，正在整理概念与关系')
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '启动自动建模失败')
+    ElMessage.error(err instanceof Error ? err.message : '启动文档结构分析失败')
   } finally {
     startingRun.value = false
   }
@@ -180,123 +180,237 @@ async function handleStartModeling() {
 
 <template>
   <div class="step1-page">
-    <div class="split-body">
-      <!-- Left 42%: Upload + Sample CTA + Document Checklist -->
-      <section class="left-pane kg-card">
-        <div class="pane-header">
-          <div>
-            <div class="pane-title">📄 文档接入与向量化</div>
-            <div class="pane-sub">支持 PDF / DOCX / Markdown / TXT，自动提取页/行锚点并写入 pgvector</div>
-          </div>
-          <el-button
-            type="primary"
-            class="sample-cta"
-            :icon="Lightning"
-            :loading="loadingSamples"
+    <input
+      ref="fileInputRef"
+      type="file"
+      multiple
+      accept=".pdf,.docx,.md,.txt"
+      style="display: none"
+      @change="onFileInputChange"
+    />
+
+    <!-- State A: Empty Documents -> Spacious Centered Hero -->
+    <div v-if="!hasDocuments" class="hero-stage">
+      <div class="hero-content">
+        <div class="hero-icon-wrap">
+          <el-icon class="hero-icon"><Connection /></el-icon>
+        </div>
+
+        <h1 class="hero-title">把业务文档自动变成知识图谱</h1>
+        <p class="hero-subtitle">
+          上传文档后，自动梳理概念结构、核对数据冲突并建图，建完即可问答溯源
+        </p>
+
+        <div class="action-cards">
+          <!-- Primary Recommended Sample Card -->
+          <button
+            type="button"
+            class="action-card primary-card"
+            :disabled="loadingSamples || uploading"
             @click="handleLoadSamples"
           >
-            ⚡ 一键载入演示样例（星海微电网 2 篇）
-          </el-button>
-        </div>
+            <span class="rec-tag">推荐体验</span>
+            <div class="card-icon primary">
+              <el-icon><Reading /></el-icon>
+            </div>
+            <div class="card-title">体验星海微电网样例</div>
+            <div class="card-desc">
+              内置 2 份含跨文档口径冲突与应急故障链路的脱敏文档，3 分钟完整走通建图与溯源问答
+            </div>
+            <div class="card-cta">
+              <span>{{ loadingSamples ? '正在载入样例文档...' : '一键载入并开始' }}</span>
+              <el-icon><Right /></el-icon>
+            </div>
+          </button>
 
-        <!-- Drag Upload Zone -->
-        <div
-          class="drop-zone"
-          :class="{ dragging: isDragging }"
-          @dragover.prevent="isDragging = true"
-          @dragleave.prevent="isDragging = false"
-          @drop.prevent="onDropFiles"
-          @click="fileInputRef?.click()"
-        >
-          <input
-            ref="fileInputRef"
-            type="file"
-            multiple
-            accept=".pdf,.docx,.md,.txt"
-            style="display: none"
-            @change="onFileInputChange"
-          />
-          <el-icon class="drop-icon"><UploadFilled /></el-icon>
-          <div class="drop-title">
-            {{ uploading ? '正在解析文档、计算 SHA-256 并写入 pgvector...' : '拖拽文件至此，或点击选择本地文档上传' }}
+          <!-- Secondary Local Upload Card (Click & Drag) -->
+          <div
+            class="action-card upload-card"
+            :class="{ dragging: isDragging }"
+            role="button"
+            tabindex="0"
+            @dragover.prevent="isDragging = true"
+            @dragleave.prevent="isDragging = false"
+            @drop.prevent="onDropFiles"
+            @click="fileInputRef?.click()"
+            @keyup.enter="fileInputRef?.click()"
+          >
+            <div class="card-icon">
+              <el-icon><UploadFilled /></el-icon>
+            </div>
+            <div class="card-title">上传本地文档</div>
+            <div class="card-desc">
+              点击选择或直接将 PDF、Word、Markdown、TXT 文件拖入此处，系统会自动分段并保留原文出处
+            </div>
+            <div class="card-cta muted">
+              <span>{{ uploading ? '正在整理上传文档...' : '支持多文件批量上传' }}</span>
+              <el-icon><FolderOpened /></el-icon>
+            </div>
           </div>
-          <div class="drop-hint">支持 .pdf / .docx / .md / .txt，同内容自动 SHA-256 去重</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- State B: Documents Ready -> Clean Centered Single Column (max-width 840px) -->
+    <div v-else class="docs-stage">
+      <div class="docs-container">
+        <!-- Top Header Row -->
+        <div class="docs-header">
+          <div>
+            <h2 class="docs-title">已导入的业务文档</h2>
+            <p class="docs-sub">
+              勾选需要参与建图的文档，系统会从中提炼核心概念、关系结构并保留原文页行出处
+            </p>
+          </div>
+          <div class="header-btns">
+            <el-button
+              :icon="UploadFilled"
+              :loading="uploading"
+              @click="fileInputRef?.click()"
+            >
+              继续上传
+            </el-button>
+            <el-button
+              :icon="Reading"
+              :loading="loadingSamples"
+              @click="handleLoadSamples"
+            >
+              载入样例
+            </el-button>
+          </div>
         </div>
 
-        <!-- Document List Header -->
-        <div class="list-toolbar">
+        <!-- Select-All Bar -->
+        <div class="list-control-bar">
           <el-checkbox
             :model-value="store.documents.length > 0 && store.selectedDocIds.length === store.documents.length"
             :indeterminate="store.selectedDocIds.length > 0 && store.selectedDocIds.length < store.documents.length"
             @change="(v: unknown) => toggleAllDocs(Boolean(v))"
           >
-            全选参与建模（{{ store.selectedDocIds.length }} / {{ store.documents.length }}）
+            已选 {{ selectedDocs.length }} / {{ store.documents.length }} 份文档（共 {{ totalSelectedChunks }} 段内容）
           </el-checkbox>
-          <span class="list-tip">点击条目查看右侧定位切片</span>
         </div>
 
-        <!-- Document Rows -->
-        <div class="doc-list">
+        <!-- Clean Document Cards -->
+        <div
+          class="doc-card-list"
+          :class="{ dragging: isDragging }"
+          @dragover.prevent="isDragging = true"
+          @dragleave.prevent="isDragging = false"
+          @drop.prevent="onDropFiles"
+        >
           <div
             v-for="doc in store.documents"
             :key="doc.id"
-            class="doc-item"
-            :class="{ active: activeDocId === doc.id }"
-            @click="selectDocForPreview(doc)"
+            class="doc-card"
+            :class="{ selected: store.selectedDocIds.includes(doc.id) }"
+            @click="toggleDocSelection(doc.id, !store.selectedDocIds.includes(doc.id))"
           >
-            <div class="doc-check" @click.stop>
+            <div class="doc-left" @click.stop>
               <el-checkbox
                 :model-value="store.selectedDocIds.includes(doc.id)"
                 @change="(v: unknown) => toggleDocSelection(doc.id, Boolean(v))"
               />
             </div>
-            <div class="doc-main">
-              <div class="doc-top">
-                <el-icon class="doc-icon"><Document /></el-icon>
-                <span class="doc-name" :title="doc.filename">{{ doc.filename }}</span>
-                <el-tag size="small" effect="plain">{{ doc.fileType || 'DOC' }}</el-tag>
-              </div>
+
+            <div class="doc-icon-box">
+              <el-icon><Document /></el-icon>
+            </div>
+
+            <div class="doc-info">
+              <div class="doc-name" :title="doc.filename">{{ doc.filename }}</div>
               <div class="doc-meta">
-                <span class="meta-chip kg-mono">{{ doc.chunkCount }} 切片</span>
-                <span class="meta-chip kg-mono" :title="doc.contentSha256">
-                  SHA {{ shortHash(doc.contentSha256, 8) }}
-                </span>
-                <span
-                  class="vector-badge"
-                  :class="{ ready: doc.vectorStatus === 'READY' || doc.vectorStatus === 'EMBEDDED' || doc.vectorStatus === 'COMPLETED' }"
-                >
-                  pgvector: {{ doc.vectorStatus || 'READY' }}
-                </span>
+                <span>{{ formatFileType(doc.fileType) }}</span>
+                <span class="meta-dot">·</span>
+                <span>已拆分为 {{ doc.chunkCount }} 段</span>
+                <span class="meta-dot">·</span>
+                <span class="status-ok">{{ docStatusLabel(doc.vectorStatus) }}</span>
               </div>
             </div>
-          </div>
 
-          <el-empty
-            v-if="store.documents.length === 0"
-            description="暂未接入文档，推荐点击上方「⚡ 一键载入演示样例」快速体验"
-            :image-size="68"
-          />
+            <div class="doc-right" @click.stop>
+              <el-button
+                size="small"
+                plain
+                :icon="View"
+                @click="openPreviewDrawer(doc)"
+              >
+                预览分段内容
+              </el-button>
+            </div>
+          </div>
         </div>
-      </section>
 
-      <!-- Right 58%: Anchored Chunk Stream -->
-      <section class="right-pane kg-card">
-        <div class="pane-header">
-          <div>
-            <div class="pane-title">
-              🧩 定位切块流
-              <span v-if="activeDoc" class="active-doc-name">· {{ activeDoc.filename }}</span>
+        <!-- Optional Goal Collapsible Link -->
+        <div class="goal-block">
+          <button
+            v-if="!showGoalInput"
+            type="button"
+            class="goal-toggle-btn"
+            @click="showGoalInput = true"
+          >
+            <el-icon><Plus /></el-icon>
+            <span>补充建模重点（可选）</span>
+          </button>
+
+          <div v-else class="goal-input-box">
+            <div class="goal-head">
+              <span class="goal-label">建模重点说明（可选）</span>
+              <button type="button" class="goal-collapse" @click="showGoalInput = false">收起</button>
             </div>
-            <div class="pane-sub">
-              每块均保留精确页码与行号锚点，供断点 2 原文复核与 GraphRAG 问答溯源高亮
-            </div>
+            <el-input
+              v-model="userGoal"
+              type="textarea"
+              :rows="2"
+              placeholder="例如：重点关注电站与设备之间的供电关系、故障场景及对应应急预案与责任团队"
+            />
           </div>
+        </div>
+
+        <!-- Bottom Action Row -->
+        <div class="bottom-actions">
+          <el-button
+            type="primary"
+            size="large"
+            class="primary-go-btn"
+            :disabled="store.selectedDocIds.length === 0"
+            :loading="startingRun"
+            @click="handleStartModeling"
+          >
+            <span>开始分析文档结构</span>
+            <el-icon style="margin-left: 6px"><Right /></el-icon>
+          </el-button>
+
+          <el-button
+            v-if="store.hasBuiltGraph"
+            size="large"
+            plain
+            @click="store.setStep(4)"
+          >
+            <span>直接查看已有图谱</span>
+            <el-icon style="margin-left: 4px"><Right /></el-icon>
+          </el-button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Segment Content Preview Drawer -->
+    <el-drawer
+      v-model="previewDrawerOpen"
+      size="540px"
+      :title="previewDoc ? `分段内容预览 · ${previewDoc.filename}` : '分段内容预览'"
+    >
+      <div class="preview-drawer-body">
+        <div class="preview-toolbar">
+          <span class="preview-count">
+            共 {{ chunks.length }} 段，已保留原文页码与行号定位
+          </span>
           <el-input
             v-model="chunkKeyword"
             size="small"
             clearable
-            placeholder="过滤切片关键词或行号..."
-            style="width: 210px"
+            placeholder="搜索段落关键词..."
+            style="width: 200px"
           >
             <template #prefix>
               <el-icon><Search /></el-icon>
@@ -304,392 +418,502 @@ async function handleStartModeling() {
           </el-input>
         </div>
 
-        <div v-loading="loadingChunks" class="chunk-stream">
-          <div v-for="chunk in filteredChunks" :key="chunk.id" class="chunk-card">
-            <div class="chunk-head">
-              <span class="anchor-pill kg-mono">
-                #{{ chunk.chunkIndex }} · P{{ chunk.pageStart }} · L{{ chunk.lineStart }}-L{{ chunk.lineEnd }}
+        <div v-loading="loadingChunks" class="chunk-list">
+          <div v-for="chunk in filteredChunks" :key="chunk.id" class="chunk-item">
+            <div class="chunk-top">
+              <span class="chunk-idx">第 {{ chunk.chunkIndex + 1 }} 段</span>
+              <span class="chunk-anchor kg-mono">
+                第 {{ chunk.pageStart }} 页 · 第 {{ chunk.lineStart }}-{{ chunk.lineEnd }} 行
               </span>
-              <div class="chunk-right-meta">
-                <span class="emb-tag" :class="{ ok: chunk.hasEmbedding }">
-                  {{ chunk.hasEmbedding ? '✓ 1024维向量就绪' : '待向量化' }}
-                </span>
-                <button
-                  v-if="chunk.content.length > 220"
-                  type="button"
-                  class="expand-btn"
-                  @click="toggleExpandChunk(chunk.id)"
-                >
-                  {{ isChunkExpanded(chunk.id) ? '收起' : '展开全文' }}
-                </button>
-              </div>
             </div>
             <div
-              class="chunk-body"
-              :class="{ clamped: !isChunkExpanded(chunk.id) && chunk.content.length > 220 }"
+              class="chunk-text"
+              :class="{ clamped: !isChunkExpanded(chunk.id) && chunk.content.length > 260 }"
               v-html="
-                chunkKeyword.trim()
-                  ? highlightEvidenceText(chunk.content, [chunkKeyword.trim()])
-                  : highlightEvidenceText(chunk.content, [])
+                highlightEvidenceText(
+                  chunk.content,
+                  chunkKeyword.trim() ? [chunkKeyword.trim()] : [],
+                  true
+                )
               "
             />
+            <button
+              v-if="chunk.content.length > 260"
+              type="button"
+              class="expand-link"
+              @click="toggleExpandChunk(chunk.id)"
+            >
+              {{ isChunkExpanded(chunk.id) ? '收起内容' : '展开全文' }}
+            </button>
           </div>
 
           <el-empty
             v-if="!loadingChunks && filteredChunks.length === 0"
-            :description="activeDoc ? '没有匹配该关键词的切片' : '请在左侧选择一份文档查看定位切块'"
-            :image-size="64"
+            description="没有匹配该关键词的段落"
+            :image-size="56"
           />
         </div>
-      </section>
-    </div>
-
-    <!-- Bottom Fixed Action Bar -->
-    <footer class="bottom-bar kg-card">
-      <div class="bar-left">
-        <div class="summary-pill">
-          已选 <strong class="kg-mono">{{ selectedDocs.length }}</strong> 份文档 · 共
-          <strong class="kg-mono">{{ totalSelectedChunks }}</strong> 个定位切片
-        </div>
-        <el-input
-          v-model="userGoal"
-          size="default"
-          class="goal-input"
-          placeholder="可选：用自然语言告诉 SchemaDiscoveryAgent 你的图谱构建目标..."
-        />
       </div>
-      <div class="bar-right">
-        <el-button
-          type="primary"
-          size="large"
-          :disabled="store.selectedDocIds.length === 0"
-          :loading="startingRun"
-          @click="handleStartModeling"
-        >
-          🚀 启动自动建模 Agent
-          <el-icon style="margin-left: 6px"><Right /></el-icon>
-        </el-button>
-      </div>
-    </footer>
+    </el-drawer>
   </div>
 </template>
 
 <style scoped>
 .step1-page {
   height: 100%;
-  padding: 14px 16px;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  overflow: hidden;
 }
 
-.split-body {
+/* ===== Empty State Hero ===== */
+.hero-stage {
   flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: 42% 1fr;
-  gap: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px 24px 64px;
 }
 
-.left-pane,
-.right-pane {
+.hero-content {
+  width: 100%;
+  max-width: 780px;
+  text-align: center;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
-  padding: 14px;
-  gap: 12px;
+  align-items: center;
 }
 
-.pane-header {
+.hero-icon-wrap {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  background: var(--kg-primary-soft);
+  color: var(--kg-primary);
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 20px;
 }
 
-.pane-title {
-  font-size: 14px;
+.hero-icon {
+  font-size: 26px;
+}
+
+.hero-title {
+  margin: 0;
+  font-size: 30px;
   font-weight: 700;
   color: var(--kg-text-primary);
+  letter-spacing: -0.02em;
+  line-height: 1.3;
 }
 
-.active-doc-name {
-  font-weight: 500;
-  color: var(--kg-primary);
-  font-size: 13px;
+.hero-subtitle {
+  margin: 12px 0 0;
+  font-size: 15px;
+  color: var(--kg-text-secondary);
+  line-height: 1.65;
+  max-width: 560px;
 }
 
-.pane-sub {
-  font-size: 12px;
-  color: var(--kg-text-muted);
-  margin-top: 2px;
+.action-cards {
+  margin-top: 36px;
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
 }
 
-.sample-cta {
-  background: linear-gradient(135deg, #2563eb, #7c3aed);
-  border: none;
-  font-weight: 600;
-}
-
-.sample-cta:hover {
-  opacity: 0.92;
-}
-
-.drop-zone {
-  border: 1.5px dashed #93c5fd;
-  background: #f8fafc;
-  border-radius: 10px;
-  padding: 16px 14px;
-  text-align: center;
+.action-card {
+  position: relative;
+  text-align: left;
+  padding: 26px 24px;
+  border-radius: 14px;
+  border: 1px solid var(--kg-border);
+  background: #ffffff;
   cursor: pointer;
-  transition: all 0.15s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.03);
+  transition: all 0.18s ease;
+  font-family: inherit;
 }
 
-.drop-zone:hover,
-.drop-zone.dragging {
+.action-card:hover:not(:disabled) {
+  transform: translateY(-2px);
   border-color: var(--kg-primary);
+  box-shadow: 0 10px 24px rgba(37, 99, 235, 0.09);
+}
+
+.action-card:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.primary-card {
+  border-color: #bfdbfe;
+  background: linear-gradient(180deg, #f8fbff 0%, #ffffff 100%);
+}
+
+.upload-card.dragging {
+  border-color: var(--kg-primary);
+  border-style: dashed;
   background: var(--kg-primary-soft);
 }
 
-.drop-icon {
-  font-size: 26px;
+.rec-tag {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #eff6ff;
   color: var(--kg-primary);
+  border: 1px solid #dbeafe;
 }
 
-.drop-title {
-  font-size: 13px;
-  font-weight: 600;
+.card-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: #f1f5f9;
+  color: var(--kg-text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+}
+
+.card-icon.primary {
+  background: var(--kg-primary);
+  color: #ffffff;
+}
+
+.card-title {
+  font-size: 16.5px;
+  font-weight: 700;
   color: var(--kg-text-primary);
   margin-top: 4px;
 }
 
-.drop-hint {
-  font-size: 11px;
-  color: var(--kg-text-muted);
-  margin-top: 2px;
-}
-
-.list-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--kg-border);
-}
-
-.list-tip {
-  font-size: 11px;
-  color: var(--kg-text-muted);
-}
-
-.doc-list {
+.card-desc {
+  font-size: 13.5px;
+  color: var(--kg-text-secondary);
+  line-height: 1.6;
   flex: 1;
-  min-height: 0;
-  overflow-y: auto;
+}
+
+.card-cta {
+  margin-top: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--kg-primary);
+}
+
+.card-cta.muted {
+  color: var(--kg-text-secondary);
+}
+
+/* ===== Documents Ready Centered Single Column ===== */
+.docs-stage {
+  flex: 1;
+  padding: 28px 24px 48px;
+  display: flex;
+  justify-content: center;
+}
+
+.docs-container {
+  width: 100%;
+  max-width: 840px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 16px;
 }
 
-.doc-item {
+.docs-header {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--kg-border);
-  background: #ffffff;
-  cursor: pointer;
-  transition: all 0.15s ease;
+  justify-content: space-between;
+  gap: 16px;
 }
 
-.doc-item:hover {
-  border-color: #93c5fd;
+.docs-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--kg-text-primary);
 }
 
-.doc-item.active {
-  border-color: var(--kg-primary);
-  background: var(--kg-primary-soft);
+.docs-sub {
+  margin: 5px 0 0;
+  font-size: 13.5px;
+  color: var(--kg-text-secondary);
 }
 
-.doc-check {
-  padding-top: 1px;
-}
-
-.doc-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.doc-top {
+.header-btns {
   display: flex;
   align-items: center;
-  gap: 6px;
-}
-
-.doc-icon {
-  color: var(--kg-primary);
+  gap: 8px;
   flex-shrink: 0;
 }
 
+.list-control-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px;
+}
+
+.doc-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-radius: 12px;
+  transition: background 0.15s ease;
+}
+
+.doc-card-list.dragging {
+  outline: 2px dashed var(--kg-primary);
+  outline-offset: 6px;
+  background: var(--kg-primary-soft);
+}
+
+.doc-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--kg-border);
+  background: #ffffff;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.doc-card:hover {
+  border-color: #cbd5e1;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.04);
+}
+
+.doc-card.selected {
+  border-color: #93c5fd;
+  background: #fafcff;
+}
+
+.doc-icon-box {
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
+  background: #eff6ff;
+  color: var(--kg-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  flex-shrink: 0;
+}
+
+.doc-info {
+  flex: 1;
+  min-width: 0;
+}
+
 .doc-name {
-  font-size: 13px;
+  font-size: 14.5px;
   font-weight: 600;
   color: var(--kg-text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  flex: 1;
 }
 
 .doc-meta {
+  margin-top: 4px;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-}
-
-.meta-chip {
-  font-size: 11px;
-  color: var(--kg-text-secondary);
-  background: #f1f5f9;
-  padding: 1px 7px;
-  border-radius: 6px;
-}
-
-.vector-badge {
-  font-size: 11px;
-  padding: 1px 7px;
-  border-radius: 6px;
-  background: #fffbeb;
-  color: #b45309;
-  font-weight: 500;
-}
-
-.vector-badge.ready {
-  background: #ecfdf5;
-  color: #047857;
-}
-
-.chunk-stream {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding-right: 4px;
-}
-
-.chunk-card {
-  border: 1px solid var(--kg-border);
-  border-radius: 10px;
-  background: #f8fafc;
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.chunk-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.anchor-pill {
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--kg-primary);
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
-  padding: 2px 8px;
-  border-radius: 999px;
-}
-
-.chunk-right-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.emb-tag {
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--kg-text-muted);
 }
 
-.emb-tag.ok {
+.meta-dot {
+  color: #cbd5e1;
+}
+
+.status-ok {
   color: #059669;
   font-weight: 500;
 }
 
-.expand-btn {
+.doc-right {
+  flex-shrink: 0;
+}
+
+.goal-block {
+  padding-top: 2px;
+}
+
+.goal-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   border: none;
   background: transparent;
-  color: var(--kg-primary);
-  font-size: 11px;
-  font-weight: 600;
+  padding: 4px 2px;
+  font-size: 13px;
+  color: var(--kg-text-muted);
   cursor: pointer;
+  transition: color 0.15s ease;
 }
 
-.chunk-body {
-  font-size: 12.5px;
-  line-height: 1.65;
-  color: #1e293b;
-  white-space: pre-wrap;
-  word-break: break-word;
+.goal-toggle-btn:hover {
+  color: var(--kg-primary);
 }
 
-.chunk-body.clamped {
-  display: -webkit-box;
-  -webkit-line-clamp: 4;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+.goal-input-box {
+  background: #ffffff;
+  border: 1px solid var(--kg-border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
-.bottom-bar {
-  flex-shrink: 0;
-  padding: 10px 16px;
+.goal-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
 }
 
-.bar-left {
-  flex: 1;
-  min-width: 0;
+.goal-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--kg-text-secondary);
+}
+
+.goal-collapse {
+  border: none;
+  background: transparent;
+  font-size: 12px;
+  color: var(--kg-text-muted);
+  cursor: pointer;
+}
+
+.goal-collapse:hover {
+  color: var(--kg-primary);
+}
+
+.bottom-actions {
+  margin-top: 8px;
   display: flex;
   align-items: center;
   gap: 12px;
 }
 
-.summary-pill {
-  font-size: 13px;
-  color: var(--kg-text-secondary);
-  white-space: nowrap;
-  padding: 6px 12px;
-  border-radius: 8px;
-  background: #f8fafc;
-  border: 1px solid var(--kg-border);
+.primary-go-btn {
+  padding-left: 24px;
+  padding-right: 24px;
+  font-weight: 600;
 }
 
-.summary-pill strong {
-  color: var(--kg-primary);
+/* ===== Preview Drawer ===== */
+.preview-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  height: 100%;
 }
 
-.goal-input {
+.preview-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--kg-border);
+}
+
+.preview-count {
+  font-size: 12.5px;
+  color: var(--kg-text-muted);
+}
+
+.chunk-list {
   flex: 1;
-  max-width: 560px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-right: 4px;
 }
 
-.bar-right {
-  flex-shrink: 0;
+.chunk-item {
+  border: 1px solid var(--kg-border);
+  border-radius: 10px;
+  background: #f8fafc;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chunk-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chunk-idx {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--kg-text-primary);
+}
+
+.chunk-anchor {
+  font-size: 11px;
+  color: var(--kg-text-muted);
+  background: #ffffff;
+  border: 1px solid var(--kg-border);
+  padding: 1px 8px;
+  border-radius: 999px;
+}
+
+.chunk-text {
+  font-size: 13px;
+  line-height: 1.75;
+  color: #1e293b;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.chunk-text.clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 5;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.expand-link {
+  align-self: flex-start;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--kg-primary);
+  cursor: pointer;
+}
+
+.expand-link:hover {
+  text-decoration: underline;
 }
 </style>

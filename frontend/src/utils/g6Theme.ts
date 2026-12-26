@@ -7,25 +7,29 @@ export function createLayoutConfig(mode: G6LayoutMode): LayoutOptions {
     return {
       type: 'dagre',
       rankdir: 'LR',
-      nodesep: 48,
-      ranksep: 96
+      nodesep: 68,
+      ranksep: 136
     }
   }
   if (mode === 'circular') {
     return {
       type: 'circular',
-      radius: 190
+      radius: 260
     }
   }
   return {
     type: 'd3-force',
     preventOverlap: true,
-    nodeSize: 56,
+    nodeSize: 96,
+    collide: {
+      radius: 66,
+      strength: 0.92
+    },
     link: {
-      distance: 150
+      distance: 196
     },
     manyBody: {
-      strength: -340
+      strength: -560
     }
   }
 }

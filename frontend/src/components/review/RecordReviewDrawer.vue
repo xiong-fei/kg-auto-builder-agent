@@ -3,14 +3,22 @@ import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Check, Close, Delete, Plus, Document } from '@element-plus/icons-vue'
 import { workflowApi } from '@/api/workflow'
-import { QUICK_REVIEW_REASONS, REVIEW_STATE_META } from '@/constants/theme'
+import {
+  formatConflictType,
+  getEntityDisplayName,
+  getPropertyDisplayName,
+  getRelationDisplayName,
+  QUICK_REVIEW_REASONS,
+  REVIEW_STATE_META
+} from '@/constants/theme'
 import { extractConflictDiffs, highlightEvidenceText } from '@/utils/format'
-import type { EvidenceChunk, ExtractionRecordVO } from '@/types/kg'
+import type { EvidenceChunk, ExtractionRecordVO, KgSchema } from '@/types/kg'
 
 const props = defineProps<{
   modelValue: boolean
   runId: string
   record: ExtractionRecordVO | null
+  schema?: KgSchema | null
 }>()
 
 const emit = defineEmits<{
@@ -39,6 +47,15 @@ const stateMeta = computed(() => {
   return REVIEW_STATE_META[st] || REVIEW_STATE_META.READY
 })
 
+const conflictLabel = computed(() => formatConflictType(props.record?.conflictType))
+
+const recordTypeLabel = computed(() => {
+  if (!props.record) return ''
+  return props.record.kind === 'ENTITY'
+    ? getEntityDisplayName(props.record.label, props.schema)
+    : getRelationDisplayName(props.record.label, props.schema)
+})
+
 const conflictDiffs = computed(() => {
   if (!props.record) return []
   return extractConflictDiffs(props.record)
@@ -51,6 +68,7 @@ const allSnippets = computed(() => {
   }
   if (props.record?.sourceLocators) {
     for (const loc of props.record.sourceLocators) {
+      if (loc.quote) list.push(loc.quote)
       if (loc.snippet) list.push(loc.snippet)
     }
   }
@@ -78,7 +96,6 @@ async function fetchEvidence(rec: ExtractionRecordVO) {
     })
     evidences.value = res.evidences ?? []
   } catch {
-    // Fallback to sourceLocators if backend evidence chunk lookup is unavailable
     evidences.value = (rec.sourceLocators || []).map((loc, idx) => ({
       documentId: loc.documentId ?? idx + 1,
       filename: loc.filename || `来源文档 #${idx + 1}`,
@@ -88,6 +105,7 @@ async function fetchEvidence(rec: ExtractionRecordVO) {
       lineStart: loc.lineStart ?? 1,
       lineEnd: loc.lineEnd ?? 1,
       content: loc.snippet || rec.rawEvidence?.[idx] || '暂无原文片段',
+      quote: loc.quote,
       snippet: loc.snippet
     }))
   } finally {
@@ -113,7 +131,7 @@ function applyConflictValue(field: string, chosenVal: string) {
   } else {
     editableRows.value.push({ key: field, rawValue: chosenVal, value: chosenVal })
   }
-  ElMessage.info(`已将属性 ${field} 填入裁决值：${chosenVal}`)
+  ElMessage.info(`已选择「${getPropertyDisplayName(field)}」的值：${chosenVal}`)
 }
 
 function addPropRow() {
@@ -143,13 +161,14 @@ async function handleAcceptOrUpdate(action: 'ACCEPT' | 'SKIP') {
     const res = await workflowApi.reviewPreviewRecord(props.runId, props.record.id, {
       action,
       resolvedProperties,
-      reviewReason: reviewReason.value.trim() || (action === 'ACCEPT' ? '人工核对原文确认采纳' : '人工复核跳过')
+      reviewReason:
+        reviewReason.value.trim() ||
+        (action === 'ACCEPT' ? '核对原文后确认采用' : '人工复核跳过')
     })
-    ElMessage.success(action === 'ACCEPT' ? '已确认裁决并标记就绪' : '已标记跳过此记录')
+    ElMessage.success(action === 'ACCEPT' ? '已确认并标记为就绪' : '已跳过该条目')
     emit('updated', res.record)
     emit('update:modelValue', false)
   } catch (err) {
-    // Fallback to PATCH if /review does not accept resolvedProperties on older handler
     try {
       const patched = await workflowApi.patchPreviewRecord(props.runId, props.record.id, {
         properties: buildPropertiesObject(),
@@ -158,7 +177,7 @@ async function handleAcceptOrUpdate(action: 'ACCEPT' | 'SKIP') {
         qualityReviewed: true,
         qualityReviewReason: reviewReason.value.trim()
       })
-      ElMessage.success(action === 'ACCEPT' ? '已保存修改并标记就绪' : '已标记跳过此记录')
+      ElMessage.success(action === 'ACCEPT' ? '已保存并标记为就绪' : '已跳过该条目')
       emit('updated', patched)
       emit('update:modelValue', false)
     } catch {
@@ -178,7 +197,7 @@ async function handleSavePropsOnly() {
       importAction: importAction.value,
       qualityReviewReason: reviewReason.value.trim()
     })
-    ElMessage.success('属性值已保存')
+    ElMessage.success('属性值已更新')
     emit('updated', patched)
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '保存失败')
@@ -191,12 +210,12 @@ async function handleSavePropsOnly() {
 <template>
   <el-drawer
     :model-value="modelValue"
-    size="480px"
-    :title="record ? `🔍 核对详情 · ${record.primaryKey || record.label}` : '核对详情'"
+    size="500px"
+    :title="record ? `数据核对 · ${record.primaryKey || recordTypeLabel}` : '数据核对'"
     @update:model-value="emit('update:modelValue', $event)"
   >
     <div v-if="record" class="drawer-body">
-      <!-- Record Header Summary -->
+      <!-- Summary -->
       <div class="rec-summary">
         <div class="rec-badges">
           <span
@@ -207,57 +226,66 @@ async function handleSavePropsOnly() {
               borderColor: stateMeta.border
             }"
           >
-            {{ stateMeta.symbol }} {{ stateMeta.label }}
+            {{ stateMeta.label }}
           </span>
-          <el-tag size="small" effect="plain">{{ record.kind === 'ENTITY' ? '实体' : '关系' }}</el-tag>
-          <el-tag size="small" type="info" effect="light">{{ record.label }}</el-tag>
-          <el-tag v-if="record.conflictType" size="small" type="warning" effect="light">
-            {{ record.conflictType }}
+          <el-tag size="small" effect="plain">
+            {{ record.kind === 'ENTITY' ? '对象' : '关系' }} · {{ recordTypeLabel }}
+          </el-tag>
+          <el-tag v-if="conflictLabel" size="small" type="warning" effect="light">
+            {{ conflictLabel }}
           </el-tag>
         </div>
 
-        <div v-if="record.kind === 'RELATIONSHIP'" class="rel-triple kg-mono">
-          ({{ record.sourceLabel }}:{{ record.sourcePrimaryKey }}) —[{{ record.label }}]→ ({{ record.targetLabel }}:{{ record.targetPrimaryKey }})
+        <div v-if="record.kind === 'RELATIONSHIP'" class="rel-triple">
+          <span>{{ record.sourcePrimaryKey || '缺失起点' }}</span>
+          <span class="rel-verb">— {{ recordTypeLabel }} →</span>
+          <span>{{ record.targetPrimaryKey || '缺失终点' }}</span>
         </div>
 
         <div v-if="record.validationErrors && record.validationErrors.length > 0" class="error-list">
           <div v-for="(err, idx) in record.validationErrors" :key="idx" class="err-item">
-            ⚠️ {{ err }}
+            {{ err }}
           </div>
         </div>
       </div>
 
-      <!-- Missing Endpoint One-Click Fixer -->
+      <!-- Missing Endpoint -->
       <div v-if="record.reviewState === 'MISSING_ENDPOINT'" class="missing-card">
-        <div class="card-title">🧩 缺失关系端点</div>
+        <div class="card-title">缺少关联对象</div>
         <div class="card-desc">
-          当前关系的起点或终点实体在候选池中缺失，无法直接入图。可一键补建缺失端点实体，或跳过此关系。
+          这条关系的起点或终点对象不在当前候选列表中，补全对应对象后即可正常写入图谱。
         </div>
         <el-button
           size="small"
-          type="danger"
-          plain
+          type="primary"
           @click="emit('completeMissingEndpoint', record)"
         >
-          ✨ 一键补建缺失端点实体
+          一键补全缺失对象
         </el-button>
       </div>
 
-      <!-- Top 2-Column Conflict Diff Verdict Box -->
+      <!-- Conflict Compare Box -->
       <div v-if="record.reviewState === 'CONFLICT' || conflictDiffs.length > 0" class="conflict-box">
-        <div class="card-title">⚖️ 多口径 / 库内冲突裁决区</div>
+        <div class="card-title">口径差异对比</div>
         <div v-for="diff in conflictDiffs" :key="diff.field" class="diff-grid">
-          <div class="diff-field kg-mono">{{ diff.field }}</div>
+          <div class="diff-field">{{ getPropertyDisplayName(diff.field) }}</div>
           <div class="diff-cols">
-            <div class="diff-side old" @click="applyConflictValue(diff.field, diff.oldValue)">
-              <div class="side-lbl">口径 A / 现有值（点击采纳）</div>
-              <div class="side-val">{{ diff.oldValue }}</div>
-            </div>
-            <div class="diff-arrow">→</div>
-            <div class="diff-side new" @click="applyConflictValue(diff.field, diff.newValue)">
-              <div class="side-lbl">口径 B / 新抽取（点击采纳）</div>
-              <div class="side-val">{{ diff.newValue }}</div>
-            </div>
+            <button
+              type="button"
+              class="diff-side"
+              @click="applyConflictValue(diff.field, diff.oldValue)"
+            >
+              <span class="side-lbl">原值 · {{ diff.oldSource || '文档 A' }}</span>
+              <span class="side-val">{{ diff.oldValue }}</span>
+            </button>
+            <button
+              type="button"
+              class="diff-side new"
+              @click="applyConflictValue(diff.field, diff.newValue)"
+            >
+              <span class="side-lbl">新值 · {{ diff.newSource || '文档 B' }}</span>
+              <span class="side-val">{{ diff.newValue }}</span>
+            </button>
           </div>
         </div>
 
@@ -276,7 +304,7 @@ async function handleSavePropsOnly() {
           <el-input
             v-model="reviewReason"
             size="small"
-            placeholder="填写核对裁决理由（可点击上方快捷胶囊一键填入）"
+            placeholder="填写裁决说明（可选）"
           />
           <div class="verdict-actions">
             <el-button
@@ -286,7 +314,7 @@ async function handleSavePropsOnly() {
               :loading="saving"
               @click="handleAcceptOrUpdate('ACCEPT')"
             >
-              UPDATE 采纳并标为就绪
+              采用当前值并标记就绪
             </el-button>
             <el-button
               size="small"
@@ -294,32 +322,38 @@ async function handleSavePropsOnly() {
               :loading="saving"
               @click="handleAcceptOrUpdate('SKIP')"
             >
-              SKIP 跳过不入图
+              跳过不写入
             </el-button>
           </div>
         </div>
       </div>
 
-      <!-- Property Editor Table (rawValue vs normalized) -->
+      <!-- Property Editor -->
       <div class="section-card">
         <div class="section-head">
-          <span class="card-title" style="margin: 0">📝 属性规范化编辑（rawValue 对照）</span>
+          <span class="card-title" style="margin: 0">属性详情</span>
           <el-button size="small" text type="primary" :icon="Plus" @click="addPropRow">
-            新增属性
+            添加属性
           </el-button>
         </div>
 
         <div class="prop-table">
           <div class="prop-row head">
-            <span>属性键</span>
-            <span>原始提取 rawValue</span>
-            <span>规范化入图值</span>
+            <span>属性</span>
+            <span>入图取值</span>
             <span />
           </div>
           <div v-for="(row, idx) in editableRows" :key="idx" class="prop-row">
-            <el-input v-model="row.key" size="small" placeholder="属性名" class="kg-mono" />
-            <div class="raw-cell" :title="row.rawValue">{{ row.rawValue || '-' }}</div>
-            <el-input v-model="row.value" size="small" placeholder="入图值" />
+            <div class="prop-key-cell">
+              <span class="prop-cn">{{ getPropertyDisplayName(row.key) }}</span>
+              <el-input
+                v-if="!row.key"
+                v-model="row.key"
+                size="small"
+                placeholder="属性名"
+              />
+            </div>
+            <el-input v-model="row.value" size="small" placeholder="输入取值" />
             <el-button
               size="small"
               text
@@ -331,14 +365,14 @@ async function handleSavePropsOnly() {
         </div>
 
         <div class="save-bar">
-          <el-select v-model="importAction" size="small" style="width: 130px">
-            <el-option label="UPDATE 合并更新" value="UPDATE" />
-            <el-option label="CREATE 仅新建" value="CREATE" />
-            <el-option label="SKIP 跳过入图" value="SKIP" />
+          <el-select v-model="importAction" size="small" style="width: 124px">
+            <el-option label="合并更新" value="UPDATE" />
+            <el-option label="新建写入" value="CREATE" />
+            <el-option label="跳过不写入" value="SKIP" />
           </el-select>
           <div class="save-btns">
             <el-button size="small" :loading="saving" @click="handleSavePropsOnly">
-              仅保存属性
+              仅保存
             </el-button>
             <el-button
               size="small"
@@ -346,47 +380,55 @@ async function handleSavePropsOnly() {
               :loading="saving"
               @click="handleAcceptOrUpdate('ACCEPT')"
             >
-              确认无误 · 标记就绪
+              确认无误
             </el-button>
           </div>
         </div>
       </div>
 
-      <!-- Source Evidence Traceability Card (Fluorescent Yellow Highlight + Multi-doc Tabs) -->
+      <!-- Evidence Traceability -->
       <div class="section-card">
         <div class="section-head">
-          <span class="card-title" style="margin: 0">
-            <el-icon style="vertical-align: -2px; margin-right: 4px"><Document /></el-icon>
-            原文溯源高亮定位卡
+          <span class="card-title" style="margin: 0; display: inline-flex; align-items: center; gap: 5px">
+            <el-icon><Document /></el-icon>
+            <span>原文摘录</span>
           </span>
-          <span class="ev-count">{{ evidences.length }} 处原文依据</span>
+          <span class="ev-count">{{ evidences.length }} 处出处</span>
         </div>
 
-        <div v-if="loadingEvidence" class="ev-loading">正在拉取精准页/行原文切片...</div>
+        <div v-if="loadingEvidence" class="ev-loading">正在加载原文出处...</div>
 
         <template v-else-if="evidences.length > 0">
           <el-tabs v-model="activeEvidenceTab" type="card" class="ev-tabs">
             <el-tab-pane
               v-for="(ev, idx) in evidences"
               :key="idx"
-              :label="`文档 ${idx + 1} · ${ev.filename?.slice(0, 12) || '切片'}`"
+              :label="`来源 ${idx + 1}`"
               :name="String(idx)"
             >
               <div class="ev-anchor-bar">
                 <span class="ev-filename">{{ ev.filename }}</span>
-                <span class="anchor-capsule kg-mono">
-                  #{{ ev.chunkIndex ?? idx }} · P{{ ev.pageStart ?? 1 }} · L{{ ev.lineStart ?? 1 }}-L{{ ev.lineEnd ?? ev.lineStart ?? 1 }}
+                <span class="anchor-capsule">
+                  第 {{ ev.pageStart ?? 1 }} 页 · 第 {{ ev.lineStart ?? 1 }}-{{ ev.lineEnd ?? ev.lineStart ?? 1 }} 行
                 </span>
               </div>
               <div
                 class="ev-content"
-                v-html="highlightEvidenceText(ev.content, (ev.quote || ev.snippet) ? ([ev.quote, ev.snippet].filter(Boolean) as string[]) : allSnippets)"
+                v-html="
+                  highlightEvidenceText(
+                    ev.content,
+                    ev.quote || ev.snippet
+                      ? ([ev.quote, ev.snippet].filter(Boolean) as string[])
+                      : allSnippets,
+                    true
+                  )
+                "
               />
             </el-tab-pane>
           </el-tabs>
         </template>
 
-        <el-empty v-else description="该记录未附带原文定位切片" :image-size="48" />
+        <el-empty v-else description="暂无原文定位片段" :image-size="48" />
       </div>
     </div>
   </el-drawer>
@@ -418,19 +460,29 @@ async function handleSavePropsOnly() {
 
 .state-pill {
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 600;
   padding: 2px 9px;
   border-radius: 999px;
   border: 1px solid transparent;
 }
 
 .rel-triple {
-  font-size: 12px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--kg-text-primary);
+  background: #ffffff;
+  border: 1px solid var(--kg-border);
+  padding: 8px 10px;
+  border-radius: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.rel-verb {
   color: var(--kg-primary);
-  background: #eff6ff;
-  padding: 6px 8px;
-  border-radius: 6px;
-  word-break: break-all;
+  font-weight: 600;
 }
 
 .error-list {
@@ -446,14 +498,14 @@ async function handleSavePropsOnly() {
   border: 1px solid #fecaca;
   border-radius: 6px;
   padding: 6px 8px;
-  line-height: 1.45;
+  line-height: 1.5;
 }
 
 .missing-card {
-  padding: 12px;
+  padding: 12px 14px;
   border-radius: 10px;
   background: #fef2f2;
-  border: 1px dashed #dc2626;
+  border: 1px solid #fecaca;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -461,10 +513,10 @@ async function handleSavePropsOnly() {
 }
 
 .conflict-box {
-  padding: 12px;
+  padding: 12px 14px;
   border-radius: 10px;
   background: #fffbeb;
-  border: 1px solid #fcd34d;
+  border: 1px solid #fde68a;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -477,9 +529,9 @@ async function handleSavePropsOnly() {
 }
 
 .card-desc {
-  font-size: 12px;
+  font-size: 12.5px;
   color: #7f1d1d;
-  line-height: 1.5;
+  line-height: 1.55;
 }
 
 .diff-grid {
@@ -489,30 +541,33 @@ async function handleSavePropsOnly() {
 }
 
 .diff-field {
-  font-size: 11px;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 600;
   color: #92400e;
 }
 
 .diff-cols {
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  align-items: center;
+  grid-template-columns: 1fr 1fr;
   gap: 8px;
 }
 
 .diff-side {
-  padding: 8px 10px;
+  text-align: left;
+  padding: 9px 11px;
   border-radius: 8px;
   background: #ffffff;
   border: 1px solid #fde68a;
   cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   transition: all 0.15s ease;
+  font-family: inherit;
 }
 
 .diff-side:hover {
   border-color: var(--kg-primary);
-  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
 }
 
 .diff-side.new {
@@ -521,20 +576,17 @@ async function handleSavePropsOnly() {
 }
 
 .side-lbl {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--kg-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .side-val {
-  margin-top: 3px;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 700;
   color: var(--kg-text-primary);
-}
-
-.diff-arrow {
-  color: #d97706;
-  font-weight: 700;
 }
 
 .verdict-controls {
@@ -555,7 +607,7 @@ async function handleSavePropsOnly() {
   color: #92400e;
   border-radius: 999px;
   font-size: 11px;
-  padding: 2px 8px;
+  padding: 2px 9px;
   cursor: pointer;
 }
 
@@ -569,7 +621,7 @@ async function handleSavePropsOnly() {
 }
 
 .section-card {
-  padding: 12px;
+  padding: 12px 14px;
   border-radius: 10px;
   border: 1px solid var(--kg-border);
   background: #ffffff;
@@ -592,28 +644,23 @@ async function handleSavePropsOnly() {
 
 .prop-row {
   display: grid;
-  grid-template-columns: 105px 110px 1fr 28px;
-  gap: 6px;
+  grid-template-columns: 118px 1fr 28px;
+  gap: 8px;
   align-items: center;
 }
 
 .prop-row.head {
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--kg-text-muted);
   padding-bottom: 4px;
   border-bottom: 1px solid var(--kg-border);
 }
 
-.raw-cell {
-  font-size: 11px;
-  color: var(--kg-text-muted);
-  background: #f8fafc;
-  padding: 4px 6px;
-  border-radius: 5px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.prop-cn {
+  font-size: 12.5px;
+  color: var(--kg-text-secondary);
+  font-weight: 500;
 }
 
 .save-bar {
@@ -631,12 +678,12 @@ async function handleSavePropsOnly() {
 }
 
 .ev-count {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--kg-text-muted);
 }
 
 .ev-loading {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--kg-text-muted);
   padding: 12px 0;
   text-align: center;
@@ -661,16 +708,16 @@ async function handleSavePropsOnly() {
 
 .anchor-capsule {
   font-size: 11px;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 999px;
-  background: #eff6ff;
-  color: #1d4ed8;
+  background: #f1f5f9;
+  color: var(--kg-text-secondary);
   flex-shrink: 0;
 }
 
 .ev-content {
   font-size: 12.5px;
-  line-height: 1.7;
+  line-height: 1.75;
   color: #1e293b;
   background: #f8fafc;
   border: 1px solid var(--kg-border);

@@ -4,20 +4,38 @@ import { projectApi } from '@/api/project'
 import { documentApi } from '@/api/document'
 import { systemApi } from '@/api/system'
 import { subscribeRunEvents, workflowApi } from '@/api/workflow'
+import { formatWorkflowStage } from '@/constants/theme'
 import type {
   AgentTraceItem,
   CreateProjectReq,
   DocumentVO,
+  KgSchema,
   LlmConfigUpdateReq,
   LlmConfigVO,
   ProjectSummary,
   SystemMetricsVO,
   WorkbenchStep,
-  WorkflowRunDetailVO
+  WorkflowRunDetailVO,
+  WorkflowRunVO,
+  WorkflowStatus
 } from '@/types/kg'
 
 const STORAGE_PROJECT_KEY = 'kg_wb_active_project_id'
 const STORAGE_RUN_KEY_PREFIX = 'kg_wb_active_run_'
+
+function isTerminalStatus(status?: WorkflowStatus): boolean {
+  return status === 'COMPLETED' || status === 'FAILED'
+}
+
+function isActiveStreamingStatus(status?: WorkflowStatus): boolean {
+  return (
+    status === 'ANALYZING_SCHEMA' ||
+    status === 'EXTRACTING_DATA' ||
+    status === 'IMPORTING' ||
+    status === 'WAITING_SCHEMA_APPROVAL' ||
+    status === 'WAITING_DATA_REVIEW'
+  )
+}
 
 export const useWorkbenchStore = defineStore('workbench', () => {
   const projects = ref<ProjectSummary[]>([])
@@ -27,10 +45,11 @@ export const useWorkbenchStore = defineStore('workbench', () => {
   const documents = ref<DocumentVO[]>([])
   const selectedDocIds = ref<number[]>([])
 
+  const projectRuns = ref<WorkflowRunVO[]>([])
   const activeRun = ref<WorkflowRunDetailVO | null>(null)
   const traces = ref<AgentTraceItem[]>([])
   const sseConnected = ref(false)
-  const traceDrawerOpen = ref(true)
+  const traceDrawerOpen = ref(false)
 
   const llmConfig = ref<LlmConfigVO | null>(null)
   const metrics = ref<SystemMetricsVO | null>(null)
@@ -46,6 +65,16 @@ export const useWorkbenchStore = defineStore('workbench', () => {
 
   const activeRunId = computed(() => activeRun.value?.runId ?? null)
 
+  const activeSchema = computed<KgSchema | null>(() => {
+    if (activeRun.value?.schemaDraft?.entityTypes?.length) {
+      return activeRun.value.schemaDraft
+    }
+    if (activeProject.value?.activeSchema?.entityTypes?.length) {
+      return activeProject.value.activeSchema
+    }
+    return activeRun.value?.schemaDraft ?? activeProject.value?.activeSchema ?? null
+  })
+
   const isRunningStage = computed(() => {
     const s = activeRun.value?.status
     return s === 'ANALYZING_SCHEMA' || s === 'EXTRACTING_DATA' || s === 'IMPORTING'
@@ -56,6 +85,33 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     if (s === 'WAITING_SCHEMA_APPROVAL') return 'SCHEMA_APPROVAL'
     if (s === 'WAITING_DATA_REVIEW') return 'DATA_REVIEW'
     return null
+  })
+
+  const currentStageLabel = computed(() => {
+    const run = activeRun.value
+    if (!run) return '待启动'
+    return formatWorkflowStage(run.currentStage || run.status)
+  })
+
+  const completedStageCount = computed(() => {
+    const stages = new Set<string>()
+    for (const t of traces.value) {
+      if (t.stage) stages.add(t.stage)
+    }
+    if (stages.size > 0) return stages.size
+    const status = activeRun.value?.status
+    if (status === 'COMPLETED') return 4
+    if (status === 'WAITING_DATA_REVIEW' || status === 'IMPORTING') return 3
+    if (status === 'WAITING_SCHEMA_APPROVAL' || status === 'EXTRACTING_DATA') return 2
+    if (status === 'ANALYZING_SCHEMA') return 1
+    return 0
+  })
+
+  const hasBuiltGraph = computed(() => {
+    return (
+      activeRun.value?.status === 'COMPLETED' ||
+      (metrics.value?.neo4j.nodeCount ?? 0) > 0
+    )
   })
 
   function stepStatus(step: WorkbenchStep): 'completed' | 'active' | 'waiting' | 'running' | 'idle' {
@@ -71,7 +127,8 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         runStatus === 'EXTRACTING_DATA' ||
         runStatus === 'WAITING_DATA_REVIEW' ||
         runStatus === 'IMPORTING' ||
-        runStatus === 'COMPLETED'
+        runStatus === 'COMPLETED' ||
+        (activeProject.value?.activeSchema?.entityTypes?.length ?? 0) > 0
       ) {
         return 'completed'
       }
@@ -140,15 +197,23 @@ export const useWorkbenchStore = defineStore('workbench', () => {
         } catch {
           // ignore transient poll error
         }
-      } else if (pollTimer !== null) {
-        window.clearInterval(pollTimer)
-        pollTimer = null
+      } else {
+        if (pollTimer !== null) {
+          window.clearInterval(pollTimer)
+          pollTimer = null
+        }
+        if (isTerminalStatus(s)) {
+          stopSseAndPolling()
+        }
       }
     }, 2500)
   }
 
   function connectRunStream(runId: string) {
     stopSseAndPolling()
+    if (activeRun.value && activeRun.value.runId === runId && isTerminalStatus(activeRun.value.status)) {
+      return
+    }
     unsubscribeSse = subscribeRunEvents(runId, {
       onConnectionChange(connected) {
         sseConnected.value = connected
@@ -182,6 +247,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
           activeRun.value.status = 'COMPLETED'
           activeRun.value.progress = 100
         }
+        stopSseAndPolling()
         void refreshRun(payload.runId, true)
         void refreshMetrics()
       },
@@ -190,6 +256,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
           activeRun.value.status = 'FAILED'
           activeRun.value.errorMessage = payload.errorMessage || '执行异常'
         }
+        stopSseAndPolling()
         void refreshRun(payload.runId, true)
       }
     })
@@ -202,7 +269,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       await Promise.allSettled([
         fetchDocuments(activeProjectId.value),
         refreshMetrics(),
-        restoreSavedRun(activeProjectId.value)
+        restoreLatestRun(activeProjectId.value)
       ])
     } else {
       await refreshMetrics().catch(() => undefined)
@@ -229,6 +296,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     activeProjectId.value = projectId
     localStorage.setItem(STORAGE_PROJECT_KEY, String(projectId))
     activeRun.value = null
+    projectRuns.value = []
     traces.value = []
     documents.value = []
     selectedDocIds.value = []
@@ -236,7 +304,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     await Promise.allSettled([
       fetchDocuments(projectId),
       refreshMetrics(),
-      restoreSavedRun(projectId)
+      restoreLatestRun(projectId)
     ])
   }
 
@@ -254,6 +322,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     if (activeProjectId.value === projectId) {
       stopSseAndPolling()
       activeRun.value = null
+      projectRuns.value = []
       traces.value = []
       documents.value = []
       selectedDocIds.value = []
@@ -271,19 +340,39 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     if (!pid) return
     const list = await documentApi.list(pid)
     documents.value = list
-    // Auto-select all documents if nothing selected yet
     const validIds = new Set(list.map((d) => d.id))
     const preserved = selectedDocIds.value.filter((id) => validIds.has(id))
     selectedDocIds.value = preserved.length > 0 ? preserved : list.map((d) => d.id)
   }
 
-  async function restoreSavedRun(projectId: number) {
+  /**
+   * Restore saved run from localStorage; if missing or stale (e.g. brand-new browser),
+   * automatically query GET /api/projects/{projectId}/runs and restore the latest run.
+   */
+  async function restoreLatestRun(projectId: number) {
     const savedRunId = localStorage.getItem(`${STORAGE_RUN_KEY_PREFIX}${projectId}`)
-    if (!savedRunId) return
+    if (savedRunId) {
+      try {
+        await loadRun(savedRunId, false)
+        // Also fetch project runs in background for history awareness
+        workflowApi.listProjectRuns(projectId).then((runs) => {
+          projectRuns.value = runs
+        }).catch(() => undefined)
+        return
+      } catch {
+        localStorage.removeItem(`${STORAGE_RUN_KEY_PREFIX}${projectId}`)
+      }
+    }
+
     try {
-      await loadRun(savedRunId, false)
+      const runs = await workflowApi.listProjectRuns(projectId)
+      projectRuns.value = runs
+      if (runs.length > 0 && runs[0].runId) {
+        localStorage.setItem(`${STORAGE_RUN_KEY_PREFIX}${projectId}`, runs[0].runId)
+        await loadRun(runs[0].runId, false)
+      }
     } catch {
-      localStorage.removeItem(`${STORAGE_RUN_KEY_PREFIX}${projectId}`)
+      // Ignore if no runs or offline
     }
   }
 
@@ -312,15 +401,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       traces.value = []
       detail.traces.forEach((t) => mergeTrace(t))
     }
-    if (reconnectSse) {
-      connectRunStream(runId)
-    } else if (
-      detail.status === 'ANALYZING_SCHEMA' ||
-      detail.status === 'EXTRACTING_DATA' ||
-      detail.status === 'IMPORTING' ||
-      detail.status === 'WAITING_SCHEMA_APPROVAL' ||
-      detail.status === 'WAITING_DATA_REVIEW'
-    ) {
+    if (isTerminalStatus(detail.status)) {
+      stopSseAndPolling()
+    } else if (reconnectSse || isActiveStreamingStatus(detail.status)) {
       connectRunStream(runId)
     }
     return detail
@@ -335,6 +418,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
       activeRun.value = detail
       if (detail.traces && detail.traces.length > 0) {
         detail.traces.forEach((t) => mergeTrace(t))
+      }
+      if (isTerminalStatus(detail.status)) {
+        stopSseAndPolling()
       }
       return detail
     } finally {
@@ -371,6 +457,10 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     activeStep.value = step
   }
 
+  function openTraceDrawer() {
+    traceDrawerOpen.value = true
+  }
+
   function toggleTraceDrawer() {
     traceDrawerOpen.value = !traceDrawerOpen.value
   }
@@ -379,9 +469,11 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     projects,
     activeProjectId,
     activeProject,
+    activeSchema,
     activeStep,
     documents,
     selectedDocIds,
+    projectRuns,
     activeRun,
     activeRunId,
     traces,
@@ -393,6 +485,9 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     runLoading,
     isRunningStage,
     activeBreakpoint,
+    currentStageLabel,
+    completedStageCount,
+    hasBuiltGraph,
     stepStatus,
     initWorkbench,
     fetchProjects,
@@ -407,6 +502,7 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     updateLlmConfig,
     refreshMetrics,
     setStep,
+    openTraceDrawer,
     toggleTraceDrawer,
     connectRunStream,
     stopSseAndPolling

@@ -1,12 +1,12 @@
 :root {
-  /* Light Tech Theme Tokens */
+  /* Clean Slate + Steady Brand Blue Theme Tokens */
   --kg-primary: #2563EB;
   --kg-primary-hover: #1D4ED8;
   --kg-primary-soft: #EFF6FF;
-  --kg-ai-accent: #7C3AED;
-  --kg-ai-soft: #F5F3FF;
+  --kg-ai-accent: #2563EB;
+  --kg-ai-soft: #EFF6FF;
 
-  --kg-bg-page: #F4F6FA;
+  --kg-bg-page: #F8FAFC;
   --kg-bg-card: #FFFFFF;
   --kg-bg-subtle: #F8FAFC;
   --kg-bg-canvas: #F8FAFC;
@@ -19,25 +19,19 @@
   --kg-text-secondary: #475569;
   --kg-text-muted: #64748B;
 
-  /* 6-State Review Palette */
-  --state-ready-fg: #2563EB;
-  --state-ready-bg: #EFF6FF;
-  --state-derived-fg: #7C3AED;
-  --state-derived-bg: #F5F3FF;
+  /* Review States */
+  --state-ready-fg: #059669;
+  --state-ready-bg: #ECFDF5;
+  --state-derived-fg: #2563EB;
+  --state-derived-bg: #EFF6FF;
   --state-conflict-fg: #D97706;
   --state-conflict-bg: #FFFBEB;
   --state-error-fg: #DC2626;
   --state-error-bg: #FEF2F2;
-  --state-missing-fg: #991B1B;
+  --state-missing-fg: #B91C1C;
   --state-missing-bg: #FEF2F2;
   --state-skipped-fg: #64748B;
   --state-skipped-bg: #F1F5F9;
-
-  /* 4 Sub-Agent Badge Colors */
-  --agent-schema: #2563EB;
-  --agent-extraction: #0D9488;
-  --agent-critic: #D97706;
-  --agent-qa: #7C3AED;
 
   /* Element Plus Primary Override */
   --el-color-primary: #2563EB;
@@ -48,14 +42,14 @@
   --el-color-primary-light-9: #EFF6FF;
   --el-color-primary-dark-2: #1D4ED8;
   --el-border-color: #E2E8F0;
-  --el-bg-color-page: #F4F6FA;
+  --el-bg-color-page: #F8FAFC;
   --el-text-color-primary: #0F172A;
   --el-text-color-regular: #334155;
   --el-text-color-secondary: #64748B;
   --el-border-radius-base: 8px;
 
-  --kg-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
-  --kg-shadow-md: 0 6px 20px rgba(15, 23, 42, 0.07);
+  --kg-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --kg-shadow-md: 0 8px 24px rgba(15, 23, 42, 0.07);
   --kg-radius-md: 10px;
   --kg-radius-lg: 14px;
 }
@@ -83,7 +77,7 @@ body,
 .kg-canvas-surface {
   background-color: var(--kg-bg-canvas);
   background-image: radial-gradient(var(--kg-dot-color) 1.25px, transparent 1.25px);
-  background-size: 16px 16px;
+  background-size: 18px 18px;
 }
 
 .kg-card {
@@ -103,18 +97,18 @@ body,
   padding: 1px 4px;
   border-radius: 4px;
   font-weight: 600;
-  box-shadow: 0 0 0 1px rgba(217, 119, 6, 0.25);
+  box-shadow: 0 0 0 1px rgba(217, 119, 6, 0.22);
 }
 
-/* Breathing Amber Dot for Breakpoints */
+/* Gentle Amber Dot for Active Approval Breakpoints */
 @keyframes kg-pulse-amber {
   0% {
-    box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.65);
+    box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.55);
     transform: scale(0.95);
   }
   70% {
-    box-shadow: 0 0 0 7px rgba(217, 119, 6, 0);
-    transform: scale(1.08);
+    box-shadow: 0 0 0 6px rgba(217, 119, 6, 0);
+    transform: scale(1.06);
   }
   100% {
     box-shadow: 0 0 0 0 rgba(217, 119, 6, 0);
@@ -124,8 +118,8 @@ body,
 
 .kg-pulse-dot {
   display: inline-block;
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 999px;
   background: #D97706;
   animation: kg-pulse-amber 1.8s infinite ease-in-out;

@@ -3,7 +3,11 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Graph, type GraphData, type IElementEvent, type LayoutOptions } from '@antv/g6'
 import { FullScreen, ZoomIn, ZoomOut } from '@element-plus/icons-vue'
 import type { EntityTypeDef, KgSchema, RelationTypeDef } from '@/types/kg'
-import { getEntityColor } from '@/constants/theme'
+import {
+  getEntityColor,
+  getEntityDisplayName,
+  getRelationDisplayName
+} from '@/constants/theme'
 import { truncateLabel, type G6LayoutMode } from '@/utils/g6Theme'
 
 function createSchemaLayout(mode: G6LayoutMode): LayoutOptions {
@@ -11,30 +15,32 @@ function createSchemaLayout(mode: G6LayoutMode): LayoutOptions {
     return {
       type: 'dagre',
       rankdir: 'LR',
-      nodesep: 68,
-      ranksep: 132
+      nodesep: 74,
+      ranksep: 148
     }
   }
   if (mode === 'circular') {
     return {
       type: 'circular',
-      radius: 250
+      radius: 265
     }
   }
   return {
     type: 'd3-force',
     preventOverlap: true,
-    nodeSize: 170,
+    nodeSize: 160,
     collide: {
-      radius: 96,
+      radius: 92,
       strength: 1
     },
     link: {
-      distance: 230
+      distance: 225
     },
     manyBody: {
-      strength: -820
-    }
+      strength: -760
+    },
+    x: { strength: 0.08 },
+    y: { strength: 0.08 }
   }
 }
 
@@ -60,8 +66,8 @@ let graph: Graph | null = null
 let resizeObserver: ResizeObserver | null = null
 let renderSeq = 0
 
-function isUngrounded(item: EntityTypeDef | RelationTypeDef): boolean {
-  return item.grounded === false && !item.userConfirmed
+function isNeedsConfirm(item: EntityTypeDef | RelationTypeDef): boolean {
+  return Boolean((item.inferredByCommonsense || item.grounded === false) && !item.userConfirmed)
 }
 
 function relationKey(rel: RelationTypeDef, index: number): string {
@@ -72,38 +78,38 @@ function buildGraphData(): GraphData {
   const entityLabels = new Set(props.schema.entityTypes.map((e) => e.label))
   const nodes = props.schema.entityTypes.map((ent) => {
     const color = getEntityColor(ent.label)
-    const ungrounded = isUngrounded(ent)
+    const needsConfirm = isNeedsConfirm(ent)
     const hasErr = props.errorKeys?.has(`ENTITY:${ent.label}`)
     const hasWarn = props.warningKeys?.has(`ENTITY:${ent.label}`)
-    const badgePrefix = hasErr ? '! ' : ungrounded || hasWarn ? '⚠ ' : ''
-    const title = ent.displayName ? `${ent.displayName}\n(${ent.label})` : ent.label
+    const chineseName = getEntityDisplayName(ent.label, props.schema)
+    const propCount = ent.properties?.length ?? 0
 
     return {
       id: ent.label,
       data: {
         kind: 'ENTITY',
         label: ent.label,
-        displayName: ent.displayName || ent.label,
+        displayName: chineseName,
         primaryKey: ent.primaryKey,
-        propCount: ent.properties?.length ?? 0,
-        ungrounded,
+        propCount,
+        needsConfirm,
         hasErr
       },
       style: {
-        size: [148, 52] as [number, number],
-        fill: hasErr ? '#FEF2F2' : ungrounded ? '#FFFBEB' : '#FFFFFF',
-        stroke: hasErr ? '#DC2626' : ungrounded ? '#D97706' : color,
-        lineWidth: hasErr || ungrounded ? 2.2 : 1.8,
-        lineDash: ungrounded ? [6, 4] : undefined,
+        size: [132, 46] as [number, number],
+        fill: hasErr ? '#FEF2F2' : needsConfirm ? '#FFFBEB' : '#FFFFFF',
+        stroke: hasErr ? '#DC2626' : needsConfirm || hasWarn ? '#D97706' : color,
+        lineWidth: hasErr || needsConfirm ? 2 : 1.6,
+        lineDash: needsConfirm ? [5, 4] : undefined,
         radius: 10,
-        labelText: `${badgePrefix}${truncateLabel(title, 22)}`,
+        labelText: truncateLabel(chineseName, 10),
         labelPlacement: 'center' as const,
         labelFill: '#0F172A',
-        labelFontSize: 12,
+        labelFontSize: 13,
         labelFontWeight: 600,
-        badgeText: `${ent.properties?.length ?? 0}属性`,
+        badgeText: needsConfirm ? '待确认' : `${propCount}项属性`,
         badgePlacement: 'top-right' as const,
-        badgeBackgroundFill: hasErr ? '#DC2626' : ungrounded ? '#D97706' : color,
+        badgeBackgroundFill: hasErr ? '#DC2626' : needsConfirm ? '#D97706' : color,
         badgeFill: '#FFFFFF',
         badgeFontSize: 10
       }
@@ -114,8 +120,9 @@ function buildGraphData(): GraphData {
     .filter((rel) => entityLabels.has(rel.sourceLabel) && entityLabels.has(rel.targetLabel))
     .map((rel, idx) => {
       const id = relationKey(rel, idx)
-      const ungrounded = isUngrounded(rel)
+      const needsConfirm = isNeedsConfirm(rel)
       const hasErr = props.errorKeys?.has(`RELATION:${rel.type}`)
+      const chineseRel = getRelationDisplayName(rel.type, props.schema)
       return {
         id,
         source: rel.sourceLabel,
@@ -124,20 +131,20 @@ function buildGraphData(): GraphData {
           kind: 'RELATION',
           relType: rel.type,
           relIndex: idx,
-          ungrounded
+          needsConfirm
         },
         style: {
-          stroke: hasErr ? '#DC2626' : ungrounded ? '#D97706' : '#64748B',
-          lineWidth: 1.8,
-          lineDash: ungrounded ? [5, 4] : undefined,
+          stroke: hasErr ? '#DC2626' : needsConfirm ? '#D97706' : '#94A3B8',
+          lineWidth: 1.6,
+          lineDash: needsConfirm ? [5, 4] : undefined,
           endArrow: true,
-          endArrowSize: 7,
-          labelText: rel.displayName ? `${rel.displayName} (${rel.type})` : rel.type,
+          endArrowSize: 6,
+          labelText: truncateLabel(chineseRel, 8),
           labelFontSize: 11,
-          labelFill: hasErr ? '#DC2626' : ungrounded ? '#B45309' : '#334155',
+          labelFill: hasErr ? '#DC2626' : needsConfirm ? '#B45309' : '#475569',
           labelBackground: true,
           labelBackgroundFill: '#FFFFFF',
-          labelBackgroundOpacity: 0.9,
+          labelBackgroundOpacity: 0.92,
           labelBackgroundRadius: 4,
           labelPadding: [2, 6]
         }
@@ -166,7 +173,7 @@ async function applySelectionState() {
   try {
     await graph.setElementState(stateMap, false)
   } catch {
-    // Ignore transient state errors during re-render
+    // ignore transient state errors
   }
 }
 
@@ -182,8 +189,13 @@ async function renderSchemaGraph() {
     try {
       await graph.fitView()
     } catch {
-      // Ignore viewport animation error
+      // ignore
     }
+    window.setTimeout(() => {
+      if (seq === renderSeq && graph && !graph.destroyed) {
+        void graph.fitView().catch(() => undefined)
+      }
+    }, 360)
   }
 }
 
@@ -213,7 +225,7 @@ onMounted(async () => {
     width: Math.max(300, rect.width),
     height: Math.max(300, rect.height),
     autoResize: true,
-    padding: 40,
+    padding: 56,
     data: buildGraphData(),
     layout: createSchemaLayout(layoutMode.value),
     behaviors: ['drag-canvas', 'zoom-canvas', 'drag-element'],
@@ -221,9 +233,9 @@ onMounted(async () => {
       type: 'rect',
       state: {
         selected: {
-          lineWidth: 3,
+          lineWidth: 2.8,
           stroke: '#2563EB',
-          shadowColor: 'rgba(37, 99, 235, 0.35)',
+          shadowColor: 'rgba(37, 99, 235, 0.25)',
           shadowBlur: 14,
           fill: '#EFF6FF'
         }
@@ -234,9 +246,9 @@ onMounted(async () => {
       state: {
         selected: {
           stroke: '#2563EB',
-          lineWidth: 3,
-          shadowColor: 'rgba(37, 99, 235, 0.35)',
-          shadowBlur: 8
+          lineWidth: 2.8,
+          labelFill: '#1D4ED8',
+          labelFontWeight: 600
         }
       }
     }
@@ -304,48 +316,57 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="schema-canvas-wrap kg-canvas-surface">
-    <!-- Floating Layout & Zoom Controls -->
-    <div class="canvas-toolbar">
-      <el-button-group size="small">
-        <el-button
-          :type="layoutMode === 'force' ? 'primary' : 'default'"
+    <!-- Minimal Bottom-Left Legend -->
+    <div class="canvas-legend">
+      <span class="leg-item"><i class="sw solid" /> 原文提炼</span>
+      <span class="leg-item"><i class="sw dashed" /> 常识补充（待确认）</span>
+      <span class="leg-item"><i class="sw err" /> 需修正</span>
+    </div>
+
+    <!-- Bottom-Right Floating Layout & Zoom Controls -->
+    <div class="canvas-controls">
+      <div class="layout-pills">
+        <button
+          type="button"
+          class="ctrl-pill"
+          :class="{ active: layoutMode === 'force' }"
           @click="switchLayout('force')"
         >
           力导向
-        </el-button>
-        <el-button
-          :type="layoutMode === 'dagre' ? 'primary' : 'default'"
+        </button>
+        <button
+          type="button"
+          class="ctrl-pill"
+          :class="{ active: layoutMode === 'dagre' }"
           @click="switchLayout('dagre')"
         >
-          层级 Dagre
-        </el-button>
-        <el-button
-          :type="layoutMode === 'circular' ? 'primary' : 'default'"
+          层级
+        </button>
+        <button
+          type="button"
+          class="ctrl-pill"
+          :class="{ active: layoutMode === 'circular' }"
           @click="switchLayout('circular')"
         >
           环形
-        </el-button>
-      </el-button-group>
-
-      <div class="zoom-group">
-        <el-button size="small" :icon="ZoomIn" title="放大" @click="zoom(1.18)" />
-        <el-button size="small" :icon="ZoomOut" title="缩小" @click="zoom(0.85)" />
-        <el-button size="small" :icon="FullScreen" title="适应画布" @click="fit" />
+        </button>
       </div>
-    </div>
-
-    <!-- Legend -->
-    <div class="canvas-legend">
-      <span class="leg-item"><i class="sw solid" /> 有原文依据</span>
-      <span class="leg-item"><i class="sw dashed" /> 无原文依据（待确认）</span>
-      <span class="leg-item"><i class="sw err" /> 校验报错</span>
-      <span class="leg-tip">提示：画布仅做拓扑浏览与定位高亮，结构增删改请在右侧表单完成</span>
+      <span class="ctrl-sep" />
+      <button type="button" class="ctrl-icon" title="放大" @click="zoom(1.18)">
+        <el-icon><ZoomIn /></el-icon>
+      </button>
+      <button type="button" class="ctrl-icon" title="缩小" @click="zoom(0.85)">
+        <el-icon><ZoomOut /></el-icon>
+      </button>
+      <button type="button" class="ctrl-icon" title="适应画布" @click="fit">
+        <el-icon><FullScreen /></el-icon>
+      </button>
     </div>
 
     <div ref="containerRef" class="g6-host" />
 
     <div v-if="schema.entityTypes.length === 0" class="canvas-empty">
-      暂无实体类型定义，可点击左侧「+ 新增实体」或等待 SchemaDiscoveryAgent 生成草稿
+      暂无概念结构，可先在「导入文档」分析文档，或点击左侧「新增」手工定义
     </div>
   </div>
 </template>
@@ -356,7 +377,7 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  border-radius: 10px;
+  border-radius: 12px;
   border: 1px solid var(--kg-border);
 }
 
@@ -365,47 +386,20 @@ onBeforeUnmount(() => {
   height: 100%;
 }
 
-.canvas-toolbar {
-  position: absolute;
-  top: 12px;
-  left: 12px;
-  right: 12px;
-  z-index: 10;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  pointer-events: none;
-}
-
-.canvas-toolbar > * {
-  pointer-events: auto;
-  background: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(6px);
-  padding: 3px;
-  border-radius: 8px;
-  box-shadow: var(--kg-shadow-sm);
-}
-
-.zoom-group {
-  display: flex;
-  gap: 4px;
-}
-
 .canvas-legend {
   position: absolute;
-  bottom: 12px;
-  left: 12px;
-  right: 12px;
+  bottom: 14px;
+  left: 14px;
   z-index: 10;
-  display: flex;
-  flex-wrap: wrap;
+  display: inline-flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
   padding: 6px 12px;
-  border-radius: 8px;
+  border-radius: 999px;
   background: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(6px);
   border: 1px solid var(--kg-border);
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--kg-text-secondary);
   pointer-events: none;
 }
@@ -413,34 +407,98 @@ onBeforeUnmount(() => {
 .leg-item {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
 }
 
 .sw {
   display: inline-block;
-  width: 16px;
-  height: 10px;
+  width: 14px;
+  height: 9px;
   border-radius: 3px;
 }
 
 .sw.solid {
-  border: 2px solid #2563eb;
+  border: 1.8px solid #2563eb;
   background: #ffffff;
 }
 
 .sw.dashed {
-  border: 2px dashed #d97706;
+  border: 1.8px dashed #d97706;
   background: #fffbeb;
 }
 
 .sw.err {
-  border: 2px solid #dc2626;
+  border: 1.8px solid #dc2626;
   background: #fef2f2;
 }
 
-.leg-tip {
-  margin-left: auto;
-  color: var(--kg-text-muted);
+.canvas-controls {
+  position: absolute;
+  bottom: 14px;
+  right: 14px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--kg-border);
+  box-shadow: var(--kg-shadow-sm);
+}
+
+.layout-pills {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.ctrl-pill {
+  border: none;
+  background: transparent;
+  padding: 4px 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--kg-text-secondary);
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.ctrl-pill:hover {
+  background: #f1f5f9;
+  color: var(--kg-text-primary);
+}
+
+.ctrl-pill.active {
+  background: var(--kg-primary-soft);
+  color: var(--kg-primary);
+  font-weight: 600;
+}
+
+.ctrl-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--kg-border);
+  margin: 0 3px;
+}
+
+.ctrl-icon {
+  width: 28px;
+  height: 28px;
+  border: none;
+  background: transparent;
+  border-radius: 6px;
+  color: var(--kg-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.ctrl-icon:hover {
+  background: #f1f5f9;
+  color: var(--kg-text-primary);
 }
 
 .canvas-empty {
@@ -450,7 +508,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   color: var(--kg-text-muted);
-  font-size: 13px;
+  font-size: 13.5px;
   pointer-events: none;
 }
 </style>

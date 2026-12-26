@@ -1,14 +1,54 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Graph, type GraphData, type IElementEvent } from '@antv/g6'
+import { Graph, type GraphData, type IElementEvent, type LayoutOptions } from '@antv/g6'
 import { FullScreen, ZoomIn, ZoomOut } from '@element-plus/icons-vue'
-import type { PreviewGraphEdge, PreviewGraphNode, ReviewState } from '@/types/kg'
-import { REVIEW_STATE_META, REVIEW_STATE_ORDER } from '@/constants/theme'
-import { createLayoutConfig, truncateLabel, type G6LayoutMode } from '@/utils/g6Theme'
+import type { KgSchema, PreviewGraphEdge, PreviewGraphNode, ReviewState } from '@/types/kg'
+import {
+  getEntityDisplayName,
+  getRelationDisplayName,
+  REVIEW_STATE_META,
+  REVIEW_STATE_ORDER
+} from '@/constants/theme'
+import { truncateLabel, type G6LayoutMode } from '@/utils/g6Theme'
+
+function createPreviewLayout(mode: G6LayoutMode): LayoutOptions {
+  if (mode === 'dagre') {
+    return {
+      type: 'dagre',
+      rankdir: 'LR',
+      nodesep: 74,
+      ranksep: 144
+    }
+  }
+  if (mode === 'circular') {
+    return {
+      type: 'circular',
+      radius: 280
+    }
+  }
+  return {
+    type: 'd3-force',
+    preventOverlap: true,
+    nodeSize: 100,
+    collide: {
+      radius: 68,
+      strength: 0.95
+    },
+    link: {
+      distance: 195
+    },
+    manyBody: {
+      strength: -540
+    },
+    x: { strength: 0.08 },
+    y: { strength: 0.08 }
+  }
+}
 
 const props = defineProps<{
   nodes: PreviewGraphNode[]
   edges: PreviewGraphEdge[]
+  schema?: KgSchema | null
   selectedRecordId?: number | null
 }>()
 
@@ -30,14 +70,7 @@ function buildGraphData(): GraphData {
   const nodeIds = new Set(props.nodes.map((n) => n.id))
   const nodes = props.nodes.map((n) => {
     const meta = getMeta(n.reviewState)
-    const symbolPrefix =
-      n.reviewState === 'DERIVED'
-        ? '✦ '
-        : n.reviewState === 'ERROR'
-          ? '! '
-          : n.reviewState === 'MISSING_ENDPOINT'
-            ? '? '
-            : ''
+    const cnType = getEntityDisplayName(n.label, props.schema)
     return {
       id: n.id,
       data: {
@@ -47,27 +80,27 @@ function buildGraphData(): GraphData {
         primaryKey: n.primaryKey
       },
       style: {
-        size: n.reviewState === 'CONFLICT' ? 42 : 36,
+        size: n.reviewState === 'CONFLICT' ? 40 : 34,
         fill: meta.bg,
         stroke: meta.color,
-        lineWidth: n.reviewState === 'CONFLICT' ? 3 : 2,
+        lineWidth: n.reviewState === 'CONFLICT' ? 2.6 : 1.8,
         lineDash: meta.dashed ? [5, 4] : undefined,
         opacity: meta.opacity,
         halo: n.reviewState === 'CONFLICT',
         haloStroke: '#F59E0B',
         haloLineWidth: 8,
-        haloStrokeOpacity: 0.28,
-        labelText: `${symbolPrefix}${truncateLabel(n.displayName || n.primaryKey, 14)}`,
+        haloStrokeOpacity: 0.25,
+        labelText: truncateLabel(n.displayName || n.primaryKey, 12),
         labelPlacement: 'bottom' as const,
-        labelOffsetY: 6,
+        labelOffsetY: 7,
         labelFill: '#0F172A',
-        labelFontSize: 11,
+        labelFontSize: 11.5,
         labelFontWeight: 600,
-        badgeText: n.label,
+        badgeText: truncateLabel(cnType, 6),
         badgePlacement: 'top' as const,
         badgeBackgroundFill: meta.color,
         badgeFill: '#FFFFFF',
-        badgeFontSize: 9
+        badgeFontSize: 9.5
       }
     }
   })
@@ -76,14 +109,11 @@ function buildGraphData(): GraphData {
     .filter((e) => nodeIds.has(e.source) && nodeIds.has(e.target))
     .map((e) => {
       const meta = getMeta(e.reviewState)
-      const symbolPrefix =
-        e.reviewState === 'DERIVED'
-          ? '✦ '
-          : e.reviewState === 'ERROR'
-            ? '! '
-            : e.reviewState === 'MISSING_ENDPOINT'
-              ? '? '
-              : ''
+      const cnRel = getRelationDisplayName(e.type, props.schema)
+      const isIssue =
+        e.reviewState === 'CONFLICT' ||
+        e.reviewState === 'ERROR' ||
+        e.reviewState === 'MISSING_ENDPOINT'
       return {
         id: e.id,
         source: e.source,
@@ -94,18 +124,18 @@ function buildGraphData(): GraphData {
           type: e.type
         },
         style: {
-          stroke: meta.color,
-          lineWidth: e.reviewState === 'CONFLICT' || e.reviewState === 'ERROR' ? 2.4 : 1.7,
+          stroke: isIssue ? meta.color : '#94A3B8',
+          lineWidth: isIssue ? 2.2 : 1.5,
           lineDash: meta.dashed || e.reviewState === 'DERIVED' ? [5, 4] : undefined,
           opacity: meta.opacity,
           endArrow: true,
-          endArrowSize: 7,
-          labelText: `${symbolPrefix}${e.type}`,
-          labelFontSize: 10,
-          labelFill: meta.color,
+          endArrowSize: 6,
+          labelText: truncateLabel(cnRel, 6),
+          labelFontSize: 10.5,
+          labelFill: isIssue ? meta.color : '#64748B',
           labelBackground: true,
           labelBackgroundFill: '#FFFFFF',
-          labelBackgroundOpacity: 0.88,
+          labelBackgroundOpacity: 0.9,
           labelBackgroundRadius: 4,
           labelPadding: [1, 5]
         }
@@ -128,13 +158,18 @@ async function renderGraph() {
     } catch {
       // ignore
     }
+    window.setTimeout(() => {
+      if (seq === renderSeq && graph && !graph.destroyed) {
+        void graph.fitView().catch(() => undefined)
+      }
+    }, 420)
   }
 }
 
 async function switchLayout(mode: G6LayoutMode) {
   layoutMode.value = mode
   if (!graph || graph.destroyed) return
-  graph.setLayout(createLayoutConfig(mode))
+  graph.setLayout(createPreviewLayout(mode))
   await graph.layout()
   await graph.fitView()
 }
@@ -157,19 +192,19 @@ onMounted(async () => {
     width: Math.max(300, rect.width),
     height: Math.max(360, rect.height),
     autoResize: true,
-    padding: 40,
+    padding: 60,
     data: buildGraphData(),
-    layout: createLayoutConfig(layoutMode.value),
+    layout: createPreviewLayout(layoutMode.value),
     behaviors: ['drag-canvas', 'zoom-canvas', 'drag-element'],
     node: {
       type: 'circle',
       state: {
         selected: {
-          lineWidth: 3.5,
+          lineWidth: 3.2,
           halo: true,
           haloStroke: '#2563EB',
           haloLineWidth: 10,
-          haloStrokeOpacity: 0.35
+          haloStrokeOpacity: 0.3
         }
       }
     },
@@ -177,7 +212,7 @@ onMounted(async () => {
       type: 'quadratic',
       state: {
         selected: {
-          lineWidth: 3.2,
+          lineWidth: 2.8,
           stroke: '#2563EB'
         }
       }
@@ -220,7 +255,7 @@ onMounted(async () => {
 })
 
 watch(
-  () => [props.nodes, props.edges],
+  () => [props.nodes, props.edges, props.schema],
   () => {
     void renderGraph()
   },
@@ -239,26 +274,6 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="preview-canvas-wrap kg-canvas-surface">
-    <div class="canvas-toolbar">
-      <el-button-group size="small">
-        <el-button :type="layoutMode === 'force' ? 'primary' : 'default'" @click="switchLayout('force')">
-          力导向
-        </el-button>
-        <el-button :type="layoutMode === 'dagre' ? 'primary' : 'default'" @click="switchLayout('dagre')">
-          层级 Dagre
-        </el-button>
-        <el-button :type="layoutMode === 'circular' ? 'primary' : 'default'" @click="switchLayout('circular')">
-          环形
-        </el-button>
-      </el-button-group>
-
-      <div class="zoom-group">
-        <el-button size="small" :icon="ZoomIn" @click="zoom(1.18)" />
-        <el-button size="small" :icon="ZoomOut" @click="zoom(0.85)" />
-        <el-button size="small" :icon="FullScreen" @click="fit" />
-      </div>
-    </div>
-
     <div class="state-legend">
       <span
         v-for="state in REVIEW_STATE_ORDER"
@@ -270,15 +285,53 @@ onBeforeUnmount(() => {
           borderColor: REVIEW_STATE_META[state].border
         }"
       >
-        {{ REVIEW_STATE_META[state].symbol }} {{ REVIEW_STATE_META[state].label }}
+        {{ REVIEW_STATE_META[state].shortLabel }}
       </span>
-      <span class="click-hint">点击任意节点或边可滑出右侧核对抽屉</span>
+    </div>
+
+    <div class="canvas-controls">
+      <div class="layout-pills">
+        <button
+          type="button"
+          class="ctrl-pill"
+          :class="{ active: layoutMode === 'force' }"
+          @click="switchLayout('force')"
+        >
+          力导向
+        </button>
+        <button
+          type="button"
+          class="ctrl-pill"
+          :class="{ active: layoutMode === 'dagre' }"
+          @click="switchLayout('dagre')"
+        >
+          层级
+        </button>
+        <button
+          type="button"
+          class="ctrl-pill"
+          :class="{ active: layoutMode === 'circular' }"
+          @click="switchLayout('circular')"
+        >
+          环形
+        </button>
+      </div>
+      <span class="ctrl-sep" />
+      <button type="button" class="ctrl-icon" title="放大" @click="zoom(1.18)">
+        <el-icon><ZoomIn /></el-icon>
+      </button>
+      <button type="button" class="ctrl-icon" title="缩小" @click="zoom(0.85)">
+        <el-icon><ZoomOut /></el-icon>
+      </button>
+      <button type="button" class="ctrl-icon" title="适应视图" @click="fit">
+        <el-icon><FullScreen /></el-icon>
+      </button>
     </div>
 
     <div ref="containerRef" class="g6-host" />
 
     <div v-if="nodes.length === 0" class="canvas-empty">
-      当前暂无候选图谱数据，请先执行阶段 2 批量抽取
+      当前暂无候选图谱数据
     </div>
   </div>
 </template>
@@ -290,7 +343,6 @@ onBeforeUnmount(() => {
   height: 100%;
   min-height: 440px;
   border-radius: 10px;
-  border: 1px solid var(--kg-border);
   overflow: hidden;
 }
 
@@ -299,43 +351,19 @@ onBeforeUnmount(() => {
   height: 100%;
 }
 
-.canvas-toolbar {
-  position: absolute;
-  top: 12px;
-  left: 12px;
-  right: 12px;
-  z-index: 10;
-  display: flex;
-  justify-content: space-between;
-  pointer-events: none;
-}
-
-.canvas-toolbar > * {
-  pointer-events: auto;
-  background: rgba(255, 255, 255, 0.92);
-  padding: 3px;
-  border-radius: 8px;
-  box-shadow: var(--kg-shadow-sm);
-}
-
-.zoom-group {
-  display: flex;
-  gap: 4px;
-}
-
 .state-legend {
   position: absolute;
-  bottom: 12px;
-  left: 12px;
-  right: 12px;
+  bottom: 14px;
+  left: 14px;
   z-index: 10;
-  display: flex;
+  display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  padding: 6px 10px;
-  border-radius: 8px;
+  padding: 5px 10px;
+  border-radius: 999px;
   background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(6px);
   border: 1px solid var(--kg-border);
   pointer-events: none;
 }
@@ -343,15 +371,76 @@ onBeforeUnmount(() => {
 .state-chip {
   font-size: 11px;
   font-weight: 600;
-  padding: 2px 7px;
+  padding: 1px 7px;
   border-radius: 999px;
   border: 1px solid transparent;
 }
 
-.click-hint {
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--kg-text-muted);
+.canvas-controls {
+  position: absolute;
+  bottom: 14px;
+  right: 14px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--kg-border);
+  box-shadow: var(--kg-shadow-sm);
+}
+
+.layout-pills {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.ctrl-pill {
+  border: none;
+  background: transparent;
+  padding: 4px 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--kg-text-secondary);
+  cursor: pointer;
+}
+
+.ctrl-pill:hover {
+  background: #f1f5f9;
+  color: var(--kg-text-primary);
+}
+
+.ctrl-pill.active {
+  background: var(--kg-primary-soft);
+  color: var(--kg-primary);
+  font-weight: 600;
+}
+
+.ctrl-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--kg-border);
+  margin: 0 3px;
+}
+
+.ctrl-icon {
+  width: 28px;
+  height: 28px;
+  border: none;
+  background: transparent;
+  border-radius: 6px;
+  color: var(--kg-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ctrl-icon:hover {
+  background: #f1f5f9;
+  color: var(--kg-text-primary);
 }
 
 .canvas-empty {

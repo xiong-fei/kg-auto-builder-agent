@@ -1,9 +1,26 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Check, Delete, Plus, Warning, Refresh } from '@element-plus/icons-vue'
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Close,
+  Delete,
+  Plus,
+  Right,
+  Setting,
+  Warning
+} from '@element-plus/icons-vue'
 import { workflowApi } from '@/api/workflow'
 import { useWorkbenchStore } from '@/stores/useWorkbenchStore'
+import {
+  getEntityColor,
+  getEntityDisplayName,
+  getPropertyDisplayName,
+  getRelationDisplayName
+} from '@/constants/theme'
+import { cleanMarkdownText } from '@/utils/format'
 import SchemaGraphCanvas, {
   type SchemaSelection
 } from '@/components/graph/SchemaGraphCanvas.vue'
@@ -20,30 +37,32 @@ const store = useWorkbenchStore()
 
 const draftSchema = ref<KgSchema>({ entityTypes: [], relationTypes: [] })
 const selection = ref<SchemaSelection | null>(null)
+const editorOpen = ref(false)
+const showAdvanced = ref(false)
 const applyMode = ref<ApplySchemaMode>('MERGE')
 
 const errors = ref<SchemaIssue[]>([])
 const warnings = ref<SchemaIssue[]>([])
-const issueCursor = ref(0)
+const pendingCursor = ref(0)
 
 const dirty = ref(false)
-const saving = ref(false)
-const validating = ref(false)
 const approving = ref(false)
+let autoSaveTimer: number | null = null
 
 function cloneSchema(src?: KgSchema | null): KgSchema {
   if (!src) return { entityTypes: [], relationTypes: [] }
   return JSON.parse(JSON.stringify(src)) as KgSchema
 }
 
+function isCommonsensePending(item: EntityTypeDef | RelationTypeDef): boolean {
+  return Boolean((item.inferredByCommonsense || item.grounded === false) && !item.userConfirmed)
+}
+
 watch(
-  () => store.activeRun?.schemaDraft,
+  () => store.activeSchema,
   (incoming) => {
     if (incoming && !dirty.value) {
       draftSchema.value = cloneSchema(incoming)
-      if (!selection.value && draftSchema.value.entityTypes.length > 0) {
-        selection.value = { kind: 'ENTITY', key: draftSchema.value.entityTypes[0].label }
-      }
     }
   },
   { immediate: true, deep: true }
@@ -85,6 +104,80 @@ const warningKeySet = computed(() => {
   return set
 })
 
+interface PendingItem {
+  kind: 'ENTITY' | 'RELATION'
+  key: string
+  severity: 'ERROR' | 'WARNING'
+  message: string
+}
+
+const pendingItems = computed<PendingItem[]>(() => {
+  const list: PendingItem[] = []
+  const seen = new Set<string>()
+
+  for (const e of errors.value) {
+    const isRel = e.targetType === 'RELATION' || Boolean(e.relationType)
+    const key = isRel ? e.relationType || e.targetKey || '' : e.label || e.targetKey || ''
+    if (!key) continue
+    const k = `${isRel ? 'RELATION' : 'ENTITY'}:${key}`
+    seen.add(k)
+    list.push({
+      kind: isRel ? 'RELATION' : 'ENTITY',
+      key,
+      severity: 'ERROR',
+      message: e.message
+    })
+  }
+
+  for (const ent of draftSchema.value.entityTypes) {
+    if (isCommonsensePending(ent)) {
+      const k = `ENTITY:${ent.label}`
+      if (!seen.has(k)) {
+        seen.add(k)
+        list.push({
+          kind: 'ENTITY',
+          key: ent.label,
+          severity: 'WARNING',
+          message: `「${getEntityDisplayName(ent.label, draftSchema.value)}」为 AI 结合常识补充的概念，请确认是否保留`
+        })
+      }
+    }
+  }
+
+  for (const rel of draftSchema.value.relationTypes) {
+    if (isCommonsensePending(rel)) {
+      const k = `RELATION:${rel.type}`
+      if (!seen.has(k)) {
+        seen.add(k)
+        list.push({
+          kind: 'RELATION',
+          key: rel.type,
+          severity: 'WARNING',
+          message: `「${getRelationDisplayName(rel.type, draftSchema.value)}」为 AI 补充的关系，请确认是否保留`
+        })
+      }
+    }
+  }
+
+  for (const w of warnings.value) {
+    const isRel = w.targetType === 'RELATION' || Boolean(w.relationType)
+    const key = isRel ? w.relationType || w.targetKey || '' : w.label || w.targetKey || ''
+    if (!key) continue
+    const k = `${isRel ? 'RELATION' : 'ENTITY'}:${key}`
+    if (!seen.has(k)) {
+      seen.add(k)
+      list.push({
+        kind: isRel ? 'RELATION' : 'ENTITY',
+        key,
+        severity: 'WARNING',
+        message: w.message
+      })
+    }
+  }
+
+  return list
+})
+
 const selectedEntity = computed<EntityTypeDef | null>(() => {
   if (selection.value?.kind !== 'ENTITY') return null
   return draftSchema.value.entityTypes.find((e) => e.label === selection.value?.key) ?? null
@@ -95,90 +188,136 @@ const selectedRelation = computed<RelationTypeDef | null>(() => {
   return draftSchema.value.relationTypes.find((r) => r.type === selection.value?.key) ?? null
 })
 
-const allIssues = computed(() => [
-  ...errors.value.map((e) => ({ ...e, severity: 'ERROR' as const })),
-  ...warnings.value.map((w) => ({ ...w, severity: 'WARNING' as const }))
-])
-
-const isSelectedUngrounded = computed(() => {
+const isSelectedCommonsensePending = computed(() => {
   const item = selectedEntity.value || selectedRelation.value
-  return Boolean(item && item.grounded === false && !item.userConfirmed)
+  return Boolean(item && isCommonsensePending(item))
 })
 
-function markDirty() {
-  dirty.value = true
+const topGuidance = computed(() => {
+  if (isAnalyzing.value) {
+    return '正在阅读文档并梳理核心概念与关系结构，稍候自动呈现在下方画布中。'
+  }
+  if (!store.activeRun && draftSchema.value.entityTypes.length === 0) {
+    return '请先在「导入文档」选择业务文档并开始分析，系统会自动生成概念结构图。'
+  }
+  if (pendingItems.value.length > 0) {
+    return `已提炼 ${draftSchema.value.entityTypes.length} 类核心概念与 ${draftSchema.value.relationTypes.length} 种关系，其中 ${pendingItems.value.length} 项建议先核对再进入抽取。`
+  }
+  return `已提炼 ${draftSchema.value.entityTypes.length} 类核心概念与 ${draftSchema.value.relationTypes.length} 种关系，点击画布中任意概念或连线即可微调细节。`
+})
+
+function openSelection(sel: SchemaSelection | null) {
+  selection.value = sel
+  showAdvanced.value = false
+  editorOpen.value = Boolean(sel)
 }
 
+function scheduleAutoSave() {
+  dirty.value = true
+  if (!store.activeRunId) return
+  if (autoSaveTimer !== null) window.clearTimeout(autoSaveTimer)
+  autoSaveTimer = window.setTimeout(async () => {
+    if (!dirty.value || !store.activeRunId) return
+    try {
+      await workflowApi.saveSchemaDraft(store.activeRunId, draftSchema.value)
+      dirty.value = false
+    } catch {
+      // will save on next edit or approve
+    }
+  }, 1200)
+}
+
+onBeforeUnmount(() => {
+  if (autoSaveTimer !== null) window.clearTimeout(autoSaveTimer)
+})
+
 function addEntity() {
-  const baseName = `NewEntity${draftSchema.value.entityTypes.length + 1}`
+  const idx = draftSchema.value.entityTypes.length + 1
+  const baseName = `CustomConcept${idx}`
   draftSchema.value.entityTypes.push({
     label: baseName,
-    displayName: '新实体类型',
+    displayName: `新概念 ${idx}`,
     primaryKey: 'name',
     description: '',
-    properties: [{ name: 'name', type: 'STRING', required: true, description: '唯一标准名称' }],
+    properties: [{ name: 'name', type: 'STRING', required: true, description: '唯一名称' }],
     grounded: true,
+    inferredByCommonsense: false,
     userConfirmed: true
   })
-  selection.value = { kind: 'ENTITY', key: baseName }
-  markDirty()
+  openSelection({ kind: 'ENTITY', key: baseName })
+  scheduleAutoSave()
 }
 
 function addRelation() {
   const firstLabel = draftSchema.value.entityTypes[0]?.label || 'Entity'
   const secondLabel = draftSchema.value.entityTypes[1]?.label || firstLabel
-  const relName = `RELATES_TO_${draftSchema.value.relationTypes.length + 1}`
+  const idx = draftSchema.value.relationTypes.length + 1
+  const relName = `RELATES_TO_${idx}`
   draftSchema.value.relationTypes.push({
     type: relName,
-    displayName: '关联关系',
+    displayName: `关联关系 ${idx}`,
     sourceLabel: firstLabel,
     targetLabel: secondLabel,
     description: '',
     properties: [],
     grounded: true,
+    inferredByCommonsense: false,
     userConfirmed: true
   })
-  selection.value = { kind: 'RELATION', key: relName }
-  markDirty()
+  openSelection({ kind: 'RELATION', key: relName })
+  scheduleAutoSave()
 }
 
 function deleteSelectedEntity() {
   if (!selectedEntity.value) return
   const lbl = selectedEntity.value.label
   draftSchema.value.entityTypes = draftSchema.value.entityTypes.filter((e) => e.label !== lbl)
-  selection.value =
-    draftSchema.value.entityTypes.length > 0
-      ? { kind: 'ENTITY', key: draftSchema.value.entityTypes[0].label }
-      : null
-  markDirty()
+  draftSchema.value.relationTypes = draftSchema.value.relationTypes.filter(
+    (r) => r.sourceLabel !== lbl && r.targetLabel !== lbl
+  )
+  selection.value = null
+  editorOpen.value = false
+  scheduleAutoSave()
 }
 
 function deleteSelectedRelation() {
   if (!selectedRelation.value) return
   const relType = selectedRelation.value.type
   draftSchema.value.relationTypes = draftSchema.value.relationTypes.filter((r) => r.type !== relType)
-  selection.value =
-    draftSchema.value.relationTypes.length > 0
-      ? { kind: 'RELATION', key: draftSchema.value.relationTypes[0].type }
-      : null
-  markDirty()
+  selection.value = null
+  editorOpen.value = false
+  scheduleAutoSave()
 }
 
-async function confirmKeepUngrounded() {
+async function confirmKeepCommonsense() {
   if (selectedEntity.value) {
     selectedEntity.value.userConfirmed = true
     selectedEntity.value.grounded = true
+    selectedEntity.value.inferredByCommonsense = false
+    if (selectedEntity.value.displayName) {
+      selectedEntity.value.displayName = selectedEntity.value.displayName
+        .replace(/（常识补全）|\(常识补全\)/g, '')
+        .trim()
+    }
   } else if (selectedRelation.value) {
     selectedRelation.value.userConfirmed = true
     selectedRelation.value.grounded = true
+    selectedRelation.value.inferredByCommonsense = false
   }
-  markDirty()
-  // P2-2: 人工确认后立即保存并触发校验，同步刷新顶部红/黄角标
+  dirty.value = true
   if (store.activeRunId) {
-    await handleValidateDraft()
-  } else {
-    ElMessage.success('已人工确认保留此类型')
+    try {
+      await workflowApi.saveSchemaDraft(store.activeRunId, draftSchema.value)
+      dirty.value = false
+      const res = await workflowApi.validateSchema(store.activeRunId)
+      errors.value = res.errors ?? []
+      warnings.value = res.warnings ?? []
+      await store.refreshRun(store.activeRunId, true)
+    } catch {
+      // ignore
+    }
   }
+  ElMessage.success('已确认保留这项概念')
 }
 
 function addPropertyToSelected() {
@@ -186,102 +325,62 @@ function addPropertyToSelected() {
   if (!target) return
   if (!target.properties) target.properties = []
   target.properties.push({
-    name: `prop_${target.properties.length + 1}`,
+    name: `field_${target.properties.length + 1}`,
     type: 'STRING',
     required: false,
     description: ''
   })
-  markDirty()
+  scheduleAutoSave()
 }
 
 function removePropertyFromSelected(idx: number) {
   const target = selectedEntity.value || selectedRelation.value
   if (!target?.properties) return
   target.properties.splice(idx, 1)
-  markDirty()
+  scheduleAutoSave()
 }
 
-function jumpNextIssue() {
-  if (allIssues.value.length === 0) {
-    ElMessage.success('当前 Schema 草稿无校验报错或警告！')
+function jumpNextPending() {
+  if (pendingItems.value.length === 0) {
+    ElMessage.success('当前概念结构全部通过检查，没有待处理项')
     return
   }
-  const issue = allIssues.value[issueCursor.value % allIssues.value.length]
-  issueCursor.value = (issueCursor.value + 1) % allIssues.value.length
-
-  if (issue.targetType === 'RELATION' || issue.relationType) {
-    const key = issue.relationType || issue.targetKey || ''
-    if (key) selection.value = { kind: 'RELATION', key }
-  } else {
-    const key = issue.label || issue.targetKey || ''
-    if (key) selection.value = { kind: 'ENTITY', key }
-  }
+  const item = pendingItems.value[pendingCursor.value % pendingItems.value.length]
+  pendingCursor.value = (pendingCursor.value + 1) % pendingItems.value.length
+  openSelection({ kind: item.kind, key: item.key })
   ElMessage({
-    type: issue.severity === 'ERROR' ? 'error' : 'warning',
-    message: `[${issue.severity}] ${issue.message}`
+    type: item.severity === 'ERROR' ? 'error' : 'warning',
+    message: item.message
   })
 }
 
-async function handleSaveDraft(): Promise<boolean> {
-  if (!store.activeRunId) return false
-  saving.value = true
-  try {
-    await workflowApi.saveSchemaDraft(store.activeRunId, draftSchema.value)
-    dirty.value = false
-    await store.refreshRun(store.activeRunId, true)
-    return true
-  } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '保存 Schema 草稿失败')
-    return false
-  } finally {
-    saving.value = false
-  }
+function handleApplyModeSelect(mode: ApplySchemaMode) {
+  applyMode.value = mode
+  ElMessage.info(
+    mode === 'MERGE'
+      ? '已设为安全增量合并（保留已有图谱数据）'
+      : '已设为清空覆盖模式（确认结构时会再次弹窗确认）'
+  )
 }
 
-async function handleValidateDraft(): Promise<boolean> {
-  if (!store.activeRunId) return false
-  if (dirty.value) {
-    const ok = await handleSaveDraft()
-    if (!ok) return false
-  }
-  validating.value = true
-  try {
-    const res = await workflowApi.validateSchema(store.activeRunId)
-    errors.value = res.errors ?? []
-    warnings.value = res.warnings ?? []
-    await store.refreshRun(store.activeRunId, true)
-    if (res.valid) {
-      ElMessage.success(
-        warnings.value.length > 0
-          ? `Schema 校验通过（含 ${warnings.value.length} 条提示警告）`
-          : 'Schema 校验全部通过，可以发布到 Neo4j！'
-      )
-    } else {
-      ElMessage.error(`校验未通过：发现 ${errors.value.length} 处阻断错误，请点击「校验问题定位」逐项修正`)
-    }
-    return res.valid
-  } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '校验 Schema 失败')
-    return false
-  } finally {
-    validating.value = false
-  }
-}
-
-async function handleApproveAndPublish() {
+async function handleConfirmAndExtract() {
   if (!store.activeRunId) {
-    ElMessage.warning('请先在 Step 1 启动自动建模任务')
+    if (store.hasBuiltGraph) {
+      store.setStep(3)
+      return
+    }
+    ElMessage.warning('请先在「导入文档」步骤开始分析文档')
     return
   }
 
   if (applyMode.value === 'REPLACE') {
     try {
       await ElMessageBox.confirm(
-        '你选择了「REPLACE 清空覆盖」模式，发布新 Schema 时将覆盖该项目原有本体约束，可能影响旧图谱数据。确认继续吗？',
-        'REPLACE 模式二次确认',
+        '清空覆盖模式会重置当前项目的既有结构与旧图谱数据，是否确认继续？',
+        '确认清空覆盖',
         {
           type: 'warning',
-          confirmButtonText: '确认覆盖发布',
+          confirmButtonText: '确认覆盖',
           cancelButtonText: '取消',
           confirmButtonClass: 'el-button--danger'
         }
@@ -293,25 +392,42 @@ async function handleApproveAndPublish() {
 
   approving.value = true
   try {
-    // 1. Save draft if edited
-    if (dirty.value) {
-      const saved = await handleSaveDraft()
-      if (!saved) return
+    if (autoSaveTimer !== null) {
+      window.clearTimeout(autoSaveTimer)
+      autoSaveTimer = null
     }
-    // 2. Always validate right before approve to satisfy backend draftVersion == validatedVersion guardrail
-    const valid = await handleValidateDraft()
-    if (!valid) return
+    // 1. Save draft automatically if modified
+    if (dirty.value) {
+      await workflowApi.saveSchemaDraft(store.activeRunId, draftSchema.value)
+      dirty.value = false
+    }
 
-    // 3. Approve & publish constraints to Neo4j
-    const approveRes = await workflowApi.approveSchema(store.activeRunId, applyMode.value)
+    // 2. Validate automatically
+    const valRes = await workflowApi.validateSchema(store.activeRunId)
+    errors.value = valRes.errors ?? []
+    warnings.value = valRes.warnings ?? []
+    if (!valRes.valid) {
+      ElMessage.error(`结构校验未通过，发现 ${errors.value.length} 处必填项问题，已为您定位`)
+      jumpNextPending()
+      return
+    }
+
+    // 3. Approve schema
+    await workflowApi.approveSchema(store.activeRunId, applyMode.value)
+
+    // 4. Trigger extraction if run is waiting for schema approval
+    const currentStatus = store.activeRun?.status
+    if (currentStatus === 'WAITING_SCHEMA_APPROVAL' || currentStatus === 'DRAFT') {
+      await workflowApi.startExtract(store.activeRunId, false)
+      store.connectRunStream(store.activeRunId)
+    }
+
     await store.refreshRun(store.activeRunId, true)
     await store.refreshMetrics()
-    ElMessage.success(
-      `Schema v${approveRes.schemaVersion} 已发布至 Neo4j（新建 ${approveRes.neo4jConstraintsCreated} 条唯一约束），即将进入 Step 3 批量抽取！`
-    )
+    ElMessage.success('结构已确认，正在进入数据抽取与核对')
     store.setStep(3)
   } catch (err) {
-    ElMessage.error(err instanceof Error ? err.message : '发布 Schema 失败')
+    ElMessage.error(err instanceof Error ? err.message : '确认结构失败')
   } finally {
     approving.value = false
   }
@@ -321,426 +437,499 @@ function handleEntityLabelChange(oldVal: string, newVal: string) {
   if (selection.value?.kind === 'ENTITY' && selection.value.key === oldVal) {
     selection.value = { kind: 'ENTITY', key: newVal }
   }
-  markDirty()
+  scheduleAutoSave()
 }
 
 function handleRelTypeChange(oldVal: string, newVal: string) {
   if (selection.value?.kind === 'RELATION' && selection.value.key === oldVal) {
     selection.value = { kind: 'RELATION', key: newVal }
   }
-  markDirty()
+  scheduleAutoSave()
 }
 </script>
 
 <template>
   <div class="step2-page">
-    <!-- Top Action Bar -->
-    <div class="top-bar kg-card">
-      <div class="top-left">
-        <el-button
-          size="small"
-          :type="errors.length > 0 ? 'danger' : warnings.length > 0 ? 'warning' : 'default'"
-          plain
-          :icon="Warning"
-          @click="jumpNextIssue"
+    <!-- Clean Single-Line Header + 2 Core Actions -->
+    <div class="step2-header">
+      <div class="header-left">
+        <button
+          type="button"
+          class="pending-pill"
+          :class="{
+            err: errors.length > 0,
+            warn: errors.length === 0 && pendingItems.length > 0,
+            ok: pendingItems.length === 0
+          }"
+          @click="jumpNextPending"
         >
-          校验问题定位
-          <span class="issue-counts kg-mono">
-            红 {{ errors.length }} / 黄 {{ warnings.length }}
-          </span>
-        </el-button>
+          <el-icon v-if="pendingItems.length > 0"><Warning /></el-icon>
+          <el-icon v-else><Check /></el-icon>
+          <span v-if="pendingItems.length > 0">待处理 {{ pendingItems.length }} 项</span>
+          <span v-else>结构校验正常</span>
+        </button>
 
-        <el-button size="small" :loading="saving" :disabled="!dirty" @click="handleSaveDraft">
-          保存草稿 {{ dirty ? '*' : '' }}
-        </el-button>
-        <el-button size="small" :loading="validating" @click="handleValidateDraft">
-          执行校验
-        </el-button>
-        <el-button
-          v-if="store.activeRunId"
-          size="small"
-          text
-          :icon="Refresh"
-          @click="store.refreshRun(store.activeRunId)"
-        >
-          同步状态
-        </el-button>
+        <span class="guide-text">{{ topGuidance }}</span>
       </div>
 
-      <div class="top-right">
-        <el-radio-group v-model="applyMode" size="small">
-          <el-radio-button value="MERGE">MERGE 增量合并</el-radio-button>
-          <el-radio-button value="REPLACE">REPLACE 清空覆盖</el-radio-button>
-        </el-radio-group>
+      <div class="header-right">
+        <el-dropdown trigger="click" @command="(cmd: ApplySchemaMode) => handleApplyModeSelect(cmd)">
+          <el-button size="default" :icon="Setting" title="写入方式设置">
+            {{ applyMode === 'MERGE' ? '增量合并' : '清空覆盖' }}
+            <el-icon style="margin-left: 4px"><ArrowDown /></el-icon>
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="MERGE">
+                <div class="mode-opt">
+                  <strong>增量合并（默认）</strong>
+                  <span>保留已有图谱，仅补充新结构与数据</span>
+                </div>
+              </el-dropdown-item>
+              <el-dropdown-item command="REPLACE" divided>
+                <div class="mode-opt danger">
+                  <strong>清空覆盖</strong>
+                  <span>覆盖当前项目旧结构，适合重新建图</span>
+                </div>
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
 
         <el-button
           type="primary"
           size="default"
-          :icon="Check"
           :loading="approving"
           :disabled="isAnalyzing || draftSchema.entityTypes.length === 0"
-          @click="handleApproveAndPublish"
+          @click="handleConfirmAndExtract"
         >
-          确认并发布 Schema 到 Neo4j
+          <span>确认结构，开始抽取</span>
+          <el-icon style="margin-left: 5px"><Right /></el-icon>
         </el-button>
       </div>
     </div>
 
-    <!-- Analyzing Banner -->
+    <!-- Empty Run Guidance -->
     <StatusBanner
-      v-if="isAnalyzing"
+      v-if="!store.activeRun && draftSchema.entityTypes.length === 0"
       tone="info"
-      status-text="SchemaDiscoveryAgent 正在分析文档并归纳知识本体..."
-      reason-text="正在阅读定位切片、抽取核心实体与主键，并在右侧实时推送 SSE 思维流"
-      next-step-text="稍候数秒自动挂起至断点 1 审批台，请勿关闭页面"
-      compact
-    />
-
-    <!-- Empty Run Hint -->
-    <StatusBanner
-      v-else-if="!store.activeRun"
-      tone="warning"
-      status-text="尚未启动构建任务"
-      reason-text="当前项目还没有活跃的自动建模 Run"
-      next-step-text="请先回到 Step 1 接入文档并点击「🚀 启动自动建模 Agent」"
-      action-label="返回 Step 1"
+      message="当前项目还没有分析结果，请先在「导入文档」选择文档并开始分析。"
+      action-label="前往导入文档"
       compact
       @action="store.setStep(1)"
     />
 
-    <!-- 3-Column Linked Studio -->
-    <div class="studio-grid">
-      <!-- Left 240px: Entity & Relation List -->
-      <aside class="list-col kg-card">
-        <div class="list-section">
+    <!-- Full-Bleed Layout: Left 220px Chinese Directory + Wide Centered G6 Canvas -->
+    <div class="studio-body">
+      <aside class="catalog-col kg-card">
+        <div class="catalog-section">
           <div class="sec-head">
-            <span>🔷 实体类型 ({{ draftSchema.entityTypes.length }})</span>
+            <span>核心概念（{{ draftSchema.entityTypes.length }}）</span>
             <el-button size="small" text type="primary" :icon="Plus" @click="addEntity">
               新增
             </el-button>
           </div>
           <div class="item-scroll">
-            <div
+            <button
               v-for="ent in draftSchema.entityTypes"
               :key="ent.label"
-              class="type-item"
+              type="button"
+              class="catalog-item"
               :class="{ active: selection?.kind === 'ENTITY' && selection.key === ent.label }"
-              @click="selection = { kind: 'ENTITY', key: ent.label }"
+              @click="openSelection({ kind: 'ENTITY', key: ent.label })"
             >
-              <div class="item-main">
-                <div class="item-name">{{ ent.displayName || ent.label }}</div>
-                <div class="item-code kg-mono">{{ ent.label }} · PK:{{ ent.primaryKey }}</div>
-              </div>
-              <div class="item-badges">
-                <span v-if="errorKeySet.has(`ENTITY:${ent.label}`)" class="dot-badge err">!</span>
-                <span
-                  v-else-if="(ent.grounded === false && !ent.userConfirmed) || warningKeySet.has(`ENTITY:${ent.label}`)"
-                  class="dot-badge warn"
-                >
-                  ?
-                </span>
-              </div>
-            </div>
+              <span class="cat-dot" :style="{ backgroundColor: getEntityColor(ent.label) }" />
+              <span class="cat-name">{{ getEntityDisplayName(ent.label, draftSchema) }}</span>
+              <span
+                v-if="errorKeySet.has(`ENTITY:${ent.label}`)"
+                class="cat-badge err"
+                title="存在校验错误"
+              >
+                !
+              </span>
+              <span
+                v-else-if="isCommonsensePending(ent) || warningKeySet.has(`ENTITY:${ent.label}`)"
+                class="cat-badge warn"
+                title="待人工确认"
+              >
+                待确认
+              </span>
+            </button>
           </div>
         </div>
 
-        <div class="list-section">
+        <div class="catalog-section">
           <div class="sec-head">
-            <span>🔗 关系类型 ({{ draftSchema.relationTypes.length }})</span>
+            <span>关系类型（{{ draftSchema.relationTypes.length }}）</span>
             <el-button size="small" text type="primary" :icon="Plus" @click="addRelation">
               新增
             </el-button>
           </div>
           <div class="item-scroll">
-            <div
+            <button
               v-for="rel in draftSchema.relationTypes"
               :key="`${rel.sourceLabel}-${rel.type}-${rel.targetLabel}`"
-              class="type-item"
+              type="button"
+              class="catalog-item rel-item"
               :class="{ active: selection?.kind === 'RELATION' && selection.key === rel.type }"
-              @click="selection = { kind: 'RELATION', key: rel.type }"
+              @click="openSelection({ kind: 'RELATION', key: rel.type })"
             >
-              <div class="item-main">
-                <div class="item-name">{{ rel.displayName || rel.type }}</div>
-                <div class="item-code kg-mono">{{ rel.sourceLabel }} → {{ rel.targetLabel }}</div>
-              </div>
-              <div class="item-badges">
-                <span v-if="errorKeySet.has(`RELATION:${rel.type}`)" class="dot-badge err">!</span>
-                <span
-                  v-else-if="(rel.grounded === false && !rel.userConfirmed) || warningKeySet.has(`RELATION:${rel.type}`)"
-                  class="dot-badge warn"
-                >
-                  ?
+              <div class="rel-text">
+                <span class="cat-name">{{ getRelationDisplayName(rel.type, draftSchema) }}</span>
+                <span class="rel-endpoints">
+                  {{ getEntityDisplayName(rel.sourceLabel, draftSchema) }} →
+                  {{ getEntityDisplayName(rel.targetLabel, draftSchema) }}
                 </span>
               </div>
-            </div>
+              <span
+                v-if="errorKeySet.has(`RELATION:${rel.type}`)"
+                class="cat-badge err"
+              >
+                !
+              </span>
+              <span
+                v-else-if="isCommonsensePending(rel) || warningKeySet.has(`RELATION:${rel.type}`)"
+                class="cat-badge warn"
+              >
+                待确认
+              </span>
+            </button>
           </div>
         </div>
       </aside>
 
-      <!-- Center flex-1: G6 v5 Schema Canvas -->
+      <!-- Wide Full-Bleed Canvas -->
       <section class="canvas-col">
         <SchemaGraphCanvas
           :schema="draftSchema"
           :selected="selection"
           :error-keys="errorKeySet"
           :warning-keys="warningKeySet"
-          @select="selection = $event"
+          @select="openSelection"
         />
+
+        <!-- Slide-in 360px Editor Overlay Drawer (Default Collapsed so Canvas Shines) -->
+        <transition name="slide-panel">
+          <aside v-if="editorOpen && (selectedEntity || selectedRelation)" class="editor-panel kg-card">
+            <template v-if="selectedEntity">
+              <div class="editor-head">
+                <div class="editor-title-wrap">
+                  <span
+                    class="head-dot"
+                    :style="{ backgroundColor: getEntityColor(selectedEntity.label) }"
+                  />
+                  <span class="editor-title">
+                    {{ getEntityDisplayName(selectedEntity.label, draftSchema) }}
+                  </span>
+                </div>
+                <div class="editor-head-acts">
+                  <el-button
+                    size="small"
+                    text
+                    type="danger"
+                    :icon="Delete"
+                    title="移除该概念"
+                    @click="deleteSelectedEntity"
+                  />
+                  <el-button
+                    size="small"
+                    text
+                    :icon="Close"
+                    title="收起编辑面板"
+                    @click="editorOpen = false"
+                  />
+                </div>
+              </div>
+
+              <div class="editor-scroll">
+                <!-- Soft Amber Commonsense Confirm Card -->
+                <div v-if="isSelectedCommonsensePending" class="commonsense-card">
+                  <div class="cs-text">
+                    这项概念由 AI 结合园区常识补充，原文未直接提到，是否保留？
+                  </div>
+                  <div v-if="selectedEntity.evidenceNote" class="cs-note">
+                    {{ selectedEntity.evidenceNote }}
+                  </div>
+                  <div class="cs-actions">
+                    <el-button size="small" type="warning" @click="confirmKeepCommonsense">
+                      保留这项
+                    </el-button>
+                    <el-button size="small" plain @click="deleteSelectedEntity">
+                      移除
+                    </el-button>
+                  </div>
+                </div>
+
+                <!-- First-Screen Human-Friendly Fields -->
+                <el-form label-position="top" size="default" class="clean-form">
+                  <el-form-item label="中文名称">
+                    <el-input
+                      v-model="selectedEntity.displayName"
+                      placeholder="输入简洁易懂的中文概念名"
+                      @input="scheduleAutoSave"
+                    />
+                  </el-form-item>
+
+                  <el-form-item label="概念说明">
+                    <el-input
+                      v-model="selectedEntity.description"
+                      type="textarea"
+                      :rows="2"
+                      placeholder="说明这类对象涵盖哪些业务内容"
+                      @input="scheduleAutoSave"
+                    />
+                  </el-form-item>
+                </el-form>
+
+                <!-- Properties -->
+                <div class="sub-block">
+                  <div class="sub-head">
+                    <span>包含属性（{{ selectedEntity.properties.length }}）</span>
+                    <el-button size="small" text type="primary" :icon="Plus" @click="addPropertyToSelected">
+                      添加属性
+                    </el-button>
+                  </div>
+                  <div class="prop-list">
+                    <div
+                      v-for="(prop, idx) in selectedEntity.properties"
+                      :key="idx"
+                      class="prop-row"
+                    >
+                      <el-input
+                        v-model="prop.name"
+                        size="small"
+                        :placeholder="getPropertyDisplayName(prop.name)"
+                        @input="scheduleAutoSave"
+                      />
+                      <el-select v-model="prop.type" size="small" style="width: 78px" @change="scheduleAutoSave">
+                        <el-option label="文本" value="STRING" />
+                        <el-option label="数值" value="NUMBER" />
+                        <el-option label="布尔" value="BOOLEAN" />
+                        <el-option label="日期" value="DATE" />
+                      </el-select>
+                      <el-checkbox v-model="prop.required" @change="scheduleAutoSave">必填</el-checkbox>
+                      <el-button
+                        size="small"
+                        text
+                        type="danger"
+                        :icon="Delete"
+                        @click="removePropertyFromSelected(idx)"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Source Evidence -->
+                <div class="sub-block">
+                  <div class="sub-head">
+                    <span>原文出处（{{ selectedEntity.evidences?.length ?? 0 }}）</span>
+                  </div>
+                  <div
+                    v-for="(ev, idx) in selectedEntity.evidences || []"
+                    :key="idx"
+                    class="ev-card"
+                  >
+                    <div class="ev-meta">
+                      {{ ev.filename || '来源文档' }} · 第 {{ ev.pageStart ?? 1 }} 页 第 {{ ev.lineStart ?? 1 }} 行
+                    </div>
+                    <div class="ev-body">{{ cleanMarkdownText(ev.snippet) }}</div>
+                  </div>
+                  <div v-if="!selectedEntity.evidences?.length" class="ev-empty">
+                    {{
+                      selectedEntity.evidenceNote ||
+                      '已从已选文档中的核心业务描述自动提炼归类。'
+                    }}
+                  </div>
+                </div>
+
+                <!-- Collapsible Advanced Code Identifiers -->
+                <div class="adv-block">
+                  <button
+                    type="button"
+                    class="adv-toggle"
+                    @click="showAdvanced = !showAdvanced"
+                  >
+                    <span>高级字段标识</span>
+                    <el-icon>
+                      <ArrowUp v-if="showAdvanced" />
+                      <ArrowDown v-else />
+                    </el-icon>
+                  </button>
+                  <div v-if="showAdvanced" class="adv-body">
+                    <el-form label-position="top" size="small">
+                      <el-form-item label="英文标识 (Label)">
+                        <el-input
+                          :model-value="selectedEntity.label"
+                          class="kg-mono"
+                          @update:model-value="(val: string) => { const old = selectedEntity!.label; selectedEntity!.label = val; handleEntityLabelChange(old, val) }"
+                        />
+                      </el-form-item>
+                      <el-form-item label="唯一主键字段 (PrimaryKey)">
+                        <el-select
+                          v-model="selectedEntity.primaryKey"
+                          filterable
+                          allow-create
+                          style="width: 100%"
+                          @change="scheduleAutoSave"
+                        >
+                          <el-option
+                            v-for="p in selectedEntity.properties"
+                            :key="p.name"
+                            :label="`${getPropertyDisplayName(p.name)} (${p.name})`"
+                            :value="p.name"
+                          />
+                        </el-select>
+                      </el-form-item>
+                    </el-form>
+                  </div>
+                </div>
+              </div>
+            </template>
+
+            <template v-else-if="selectedRelation">
+              <div class="editor-head">
+                <div class="editor-title-wrap">
+                  <span class="editor-title">
+                    {{ getRelationDisplayName(selectedRelation.type, draftSchema) }}
+                  </span>
+                </div>
+                <div class="editor-head-acts">
+                  <el-button
+                    size="small"
+                    text
+                    type="danger"
+                    :icon="Delete"
+                    title="移除该关系"
+                    @click="deleteSelectedRelation"
+                  />
+                  <el-button
+                    size="small"
+                    text
+                    :icon="Close"
+                    title="收起编辑面板"
+                    @click="editorOpen = false"
+                  />
+                </div>
+              </div>
+
+              <div class="editor-scroll">
+                <div v-if="isSelectedCommonsensePending" class="commonsense-card">
+                  <div class="cs-text">
+                    这项关系由 AI 结合园区常识补充，原文未直接提到，是否保留？
+                  </div>
+                  <div class="cs-actions">
+                    <el-button size="small" type="warning" @click="confirmKeepCommonsense">
+                      保留这项
+                    </el-button>
+                    <el-button size="small" plain @click="deleteSelectedRelation">
+                      移除
+                    </el-button>
+                  </div>
+                </div>
+
+                <el-form label-position="top" size="default" class="clean-form">
+                  <el-form-item label="关系名称">
+                    <el-input
+                      v-model="selectedRelation.displayName"
+                      placeholder="如：接入、负责运维、触发预案"
+                      @input="scheduleAutoSave"
+                    />
+                  </el-form-item>
+
+                  <div class="endpoint-grid">
+                    <el-form-item label="起点概念">
+                      <el-select v-model="selectedRelation.sourceLabel" style="width: 100%" @change="scheduleAutoSave">
+                        <el-option
+                          v-for="e in draftSchema.entityTypes"
+                          :key="e.label"
+                          :label="getEntityDisplayName(e.label, draftSchema)"
+                          :value="e.label"
+                        />
+                      </el-select>
+                    </el-form-item>
+                    <el-form-item label="终点概念">
+                      <el-select v-model="selectedRelation.targetLabel" style="width: 100%" @change="scheduleAutoSave">
+                        <el-option
+                          v-for="e in draftSchema.entityTypes"
+                          :key="e.label"
+                          :label="getEntityDisplayName(e.label, draftSchema)"
+                          :value="e.label"
+                        />
+                      </el-select>
+                    </el-form-item>
+                  </div>
+
+                  <el-form-item label="关系说明">
+                    <el-input
+                      v-model="selectedRelation.description"
+                      type="textarea"
+                      :rows="2"
+                      @input="scheduleAutoSave"
+                    />
+                  </el-form-item>
+                </el-form>
+
+                <div class="sub-block">
+                  <div class="sub-head">
+                    <span>关系属性（{{ selectedRelation.properties?.length ?? 0 }}）</span>
+                    <el-button size="small" text type="primary" :icon="Plus" @click="addPropertyToSelected">
+                      添加属性
+                    </el-button>
+                  </div>
+                  <div class="prop-list">
+                    <div
+                      v-for="(prop, idx) in selectedRelation.properties || []"
+                      :key="idx"
+                      class="prop-row"
+                    >
+                      <el-input v-model="prop.name" size="small" @input="scheduleAutoSave" />
+                      <el-select v-model="prop.type" size="small" style="width: 78px" @change="scheduleAutoSave">
+                        <el-option label="文本" value="STRING" />
+                        <el-option label="数值" value="NUMBER" />
+                        <el-option label="布尔" value="BOOLEAN" />
+                      </el-select>
+                      <el-checkbox v-model="prop.required" @change="scheduleAutoSave">必填</el-checkbox>
+                      <el-button
+                        size="small"
+                        text
+                        type="danger"
+                        :icon="Delete"
+                        @click="removePropertyFromSelected(idx)"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Collapsible Advanced Code Identifiers -->
+                <div class="adv-block">
+                  <button
+                    type="button"
+                    class="adv-toggle"
+                    @click="showAdvanced = !showAdvanced"
+                  >
+                    <span>高级字段标识</span>
+                    <el-icon>
+                      <ArrowUp v-if="showAdvanced" />
+                      <ArrowDown v-else />
+                    </el-icon>
+                  </button>
+                  <div v-if="showAdvanced" class="adv-body">
+                    <el-form label-position="top" size="small">
+                      <el-form-item label="关系英文类型 (UPPER_SNAKE)">
+                        <el-input
+                          :model-value="selectedRelation.type"
+                          class="kg-mono"
+                          @update:model-value="(val: string) => { const old = selectedRelation!.type; selectedRelation!.type = val; handleRelTypeChange(old, val) }"
+                        />
+                      </el-form-item>
+                    </el-form>
+                  </div>
+                </div>
+              </div>
+            </template>
+          </aside>
+        </transition>
       </section>
-
-      <!-- Right 380px: Structure, Property Editor & Evidence Card -->
-      <aside class="editor-col kg-card">
-        <template v-if="selectedEntity">
-          <div class="editor-head">
-            <div>
-              <div class="editor-title">🔷 实体结构编辑</div>
-              <div class="editor-sub kg-mono">{{ selectedEntity.label }}</div>
-            </div>
-            <el-button
-              size="small"
-              type="danger"
-              plain
-              :icon="Delete"
-              @click="deleteSelectedEntity"
-            >
-              删除实体
-            </el-button>
-          </div>
-
-          <!-- Ungrounded 3-element warning -->
-          <div v-if="isSelectedUngrounded" class="ungrounded-box">
-            <div class="ug-line"><strong>📍 当前状态：</strong>该实体类型缺少原文依据锚点</div>
-            <div class="ug-line"><strong>🔍 原因：</strong>由 Agent 泛化推测生成，未在选中文档中命中明确实例</div>
-            <div class="ug-line"><strong>🧭 下一步：</strong>请核实业务需要后点击「确认保留」或直接删除</div>
-            <div class="ug-actions">
-              <el-button size="small" type="warning" @click="confirmKeepUngrounded">
-                确认保留
-              </el-button>
-              <el-button size="small" type="danger" plain @click="deleteSelectedEntity">
-                删除此类型
-              </el-button>
-            </div>
-          </div>
-
-          <el-form label-position="top" size="small" class="editor-form">
-            <div class="form-row-2">
-              <el-form-item label="实体英文标签 (Label)">
-                <el-input
-                  :model-value="selectedEntity.label"
-                  class="kg-mono"
-                  @update:model-value="(val: string) => { const old = selectedEntity!.label; selectedEntity!.label = val; handleEntityLabelChange(old, val) }"
-                />
-              </el-form-item>
-              <el-form-item label="中文显示名">
-                <el-input v-model="selectedEntity.displayName" @input="markDirty" />
-              </el-form-item>
-            </div>
-
-            <el-form-item label="业务唯一主键 (Neo4j Unique Constraint)">
-              <el-select
-                v-model="selectedEntity.primaryKey"
-                filterable
-                allow-create
-                style="width: 100%"
-                @change="markDirty"
-              >
-                <el-option
-                  v-for="p in selectedEntity.properties"
-                  :key="p.name"
-                  :label="`${p.name} (${p.type})`"
-                  :value="p.name"
-                />
-              </el-select>
-            </el-form-item>
-
-            <el-form-item label="业务说明">
-              <el-input
-                v-model="selectedEntity.description"
-                type="textarea"
-                :rows="2"
-                @input="markDirty"
-              />
-            </el-form-item>
-          </el-form>
-
-          <!-- Inline Properties Table -->
-          <div class="props-section">
-            <div class="sec-head">
-              <span>属性定义 ({{ selectedEntity.properties.length }})</span>
-              <el-button size="small" text type="primary" :icon="Plus" @click="addPropertyToSelected">
-                加属性
-              </el-button>
-            </div>
-            <div class="prop-list">
-              <div
-                v-for="(prop, idx) in selectedEntity.properties"
-                :key="idx"
-                class="prop-edit-row"
-              >
-                <el-input
-                  v-model="prop.name"
-                  size="small"
-                  placeholder="属性名"
-                  class="kg-mono"
-                  @input="markDirty"
-                />
-                <el-select v-model="prop.type" size="small" style="width: 92px" @change="markDirty">
-                  <el-option label="STRING" value="STRING" />
-                  <el-option label="NUMBER" value="NUMBER" />
-                  <el-option label="BOOLEAN" value="BOOLEAN" />
-                  <el-option label="DATE" value="DATE" />
-                </el-select>
-                <el-checkbox v-model="prop.required" @change="markDirty">必填</el-checkbox>
-                <el-button
-                  size="small"
-                  text
-                  type="danger"
-                  :icon="Delete"
-                  @click="removePropertyFromSelected(idx)"
-                />
-              </div>
-            </div>
-          </div>
-
-          <!-- Source Evidences -->
-          <div class="evidence-section">
-            <div class="sec-head">
-              <span>📑 原文依据卡片 ({{ selectedEntity.evidences?.length ?? 0 }})</span>
-            </div>
-            <div
-              v-for="(ev, idx) in selectedEntity.evidences || []"
-              :key="idx"
-              class="ev-mini-card"
-            >
-              <div class="ev-mini-meta kg-mono">
-                {{ ev.filename || '来源文档' }} · P{{ ev.pageStart ?? 1 }} · L{{ ev.lineStart ?? 1 }}
-              </div>
-              <div class="ev-mini-text">{{ ev.snippet }}</div>
-            </div>
-            <div v-if="!selectedEntity.evidences?.length" class="ev-empty">
-              已由文档高频术语自动归类（点击上方发布时将写入 Neo4j 唯一性约束）
-            </div>
-          </div>
-        </template>
-
-        <template v-else-if="selectedRelation">
-          <div class="editor-head">
-            <div>
-              <div class="editor-title">🔗 关系约束编辑</div>
-              <div class="editor-sub kg-mono">{{ selectedRelation.type }}</div>
-            </div>
-            <el-button
-              size="small"
-              type="danger"
-              plain
-              :icon="Delete"
-              @click="deleteSelectedRelation"
-            >
-              删除关系
-            </el-button>
-          </div>
-
-          <div v-if="isSelectedUngrounded" class="ungrounded-box">
-            <div class="ug-line"><strong>📍 当前状态：</strong>该关系类型缺少原文依据</div>
-            <div class="ug-line"><strong>🔍 原因：</strong>文档中尚未出现该关系的直接语义例证</div>
-            <div class="ug-line"><strong>🧭 下一步：</strong>确认是否保留此关系定义，或删除以精简本体</div>
-            <div class="ug-actions">
-              <el-button size="small" type="warning" @click="confirmKeepUngrounded">
-                确认保留
-              </el-button>
-              <el-button size="small" type="danger" plain @click="deleteSelectedRelation">
-                删除此类型
-              </el-button>
-            </div>
-          </div>
-
-          <el-form label-position="top" size="small" class="editor-form">
-            <div class="form-row-2">
-              <el-form-item label="关系类型 (UPPER_SNAKE)">
-                <el-input
-                  :model-value="selectedRelation.type"
-                  class="kg-mono"
-                  @update:model-value="(val: string) => { const old = selectedRelation!.type; selectedRelation!.type = val; handleRelTypeChange(old, val) }"
-                />
-              </el-form-item>
-              <el-form-item label="中文名称">
-                <el-input v-model="selectedRelation.displayName" @input="markDirty" />
-              </el-form-item>
-            </div>
-
-            <div class="form-row-2">
-              <el-form-item label="起点实体约束 (Source)">
-                <el-select v-model="selectedRelation.sourceLabel" style="width: 100%" @change="markDirty">
-                  <el-option
-                    v-for="e in draftSchema.entityTypes"
-                    :key="e.label"
-                    :label="`${e.displayName || e.label} (${e.label})`"
-                    :value="e.label"
-                  />
-                </el-select>
-              </el-form-item>
-              <el-form-item label="终点实体约束 (Target)">
-                <el-select v-model="selectedRelation.targetLabel" style="width: 100%" @change="markDirty">
-                  <el-option
-                    v-for="e in draftSchema.entityTypes"
-                    :key="e.label"
-                    :label="`${e.displayName || e.label} (${e.label})`"
-                    :value="e.label"
-                  />
-                </el-select>
-              </el-form-item>
-            </div>
-
-            <el-form-item label="关系语义说明">
-              <el-input
-                v-model="selectedRelation.description"
-                type="textarea"
-                :rows="2"
-                @input="markDirty"
-              />
-            </el-form-item>
-          </el-form>
-
-          <div class="props-section">
-            <div class="sec-head">
-              <span>边属性 ({{ selectedRelation.properties?.length ?? 0 }})</span>
-              <el-button size="small" text type="primary" :icon="Plus" @click="addPropertyToSelected">
-                加属性
-              </el-button>
-            </div>
-            <div class="prop-list">
-              <div
-                v-for="(prop, idx) in selectedRelation.properties || []"
-                :key="idx"
-                class="prop-edit-row"
-              >
-                <el-input v-model="prop.name" size="small" class="kg-mono" @input="markDirty" />
-                <el-select v-model="prop.type" size="small" style="width: 92px" @change="markDirty">
-                  <el-option label="STRING" value="STRING" />
-                  <el-option label="NUMBER" value="NUMBER" />
-                  <el-option label="BOOLEAN" value="BOOLEAN" />
-                </el-select>
-                <el-checkbox v-model="prop.required" @change="markDirty">必填</el-checkbox>
-                <el-button
-                  size="small"
-                  text
-                  type="danger"
-                  :icon="Delete"
-                  @click="removePropertyFromSelected(idx)"
-                />
-              </div>
-            </div>
-          </div>
-        </template>
-
-        <div v-else class="editor-empty">
-          <div style="font-size: 28px; margin-bottom: 8px">🧭</div>
-          <div style="font-weight: 600">点击左侧清单或画布中的节点/边</div>
-          <div style="font-size: 12px; color: var(--kg-text-muted); margin-top: 4px">
-            可在此内联编辑主键、端点约束、属性定义并核对原文依据
-          </div>
-        </div>
-      </aside>
     </div>
   </div>
 </template>
@@ -748,47 +937,109 @@ function handleRelTypeChange(oldVal: string, newVal: string) {
 <style scoped>
 .step2-page {
   height: 100%;
-  padding: 12px 16px;
+  padding: 12px 20px 16px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   overflow: hidden;
 }
 
-.top-bar {
-  flex-shrink: 0;
-  padding: 9px 14px;
+.step2-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
+  gap: 16px;
+  flex-shrink: 0;
 }
 
-.top-left,
-.top-right {
+.header-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.pending-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--kg-border);
+  background: #ffffff;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+
+.pending-pill.ok {
+  border-color: #bbf7d0;
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.pending-pill.warn {
+  border-color: #fcd34d;
+  background: #fffbeb;
+  color: #b45309;
+}
+
+.pending-pill.err {
+  border-color: #fca5a5;
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.guide-text {
+  font-size: 13px;
+  color: var(--kg-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.header-right {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 
-.issue-counts {
-  margin-left: 6px;
+.mode-opt {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.35;
+}
+
+.mode-opt strong {
+  font-size: 12.5px;
+  color: var(--kg-text-primary);
+}
+
+.mode-opt span {
   font-size: 11px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.06);
+  color: var(--kg-text-muted);
 }
 
-.studio-grid {
+.mode-opt.danger strong {
+  color: #dc2626;
+}
+
+.studio-body {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 240px 1fr 380px;
+  grid-template-columns: 220px 1fr;
   gap: 12px;
 }
 
-.list-col {
+/* Left 220px Chinese Concept Catalog */
+.catalog-col {
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -796,7 +1047,7 @@ function handleRelTypeChange(oldVal: string, newVal: string) {
   gap: 12px;
 }
 
-.list-section {
+.catalog-section {
   flex: 1;
   min-height: 0;
   display: flex;
@@ -809,8 +1060,9 @@ function handleRelTypeChange(oldVal: string, newVal: string) {
   align-items: center;
   justify-content: space-between;
   font-size: 12px;
-  font-weight: 700;
-  color: var(--kg-text-primary);
+  font-weight: 600;
+  color: var(--kg-text-secondary);
+  padding: 0 4px;
 }
 
 .item-scroll {
@@ -818,149 +1070,207 @@ function handleRelTypeChange(oldVal: string, newVal: string) {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 3px;
 }
 
-.type-item {
+.catalog-item {
+  width: 100%;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 7px 9px;
+  gap: 8px;
+  padding: 7px 8px;
   border-radius: 8px;
-  border: 1px solid var(--kg-border);
-  background: #ffffff;
+  border: 1px solid transparent;
+  background: transparent;
   cursor: pointer;
+  text-align: left;
   transition: all 0.14s ease;
+  font-family: inherit;
 }
 
-.type-item:hover {
-  border-color: #93c5fd;
+.catalog-item:hover {
+  background: #f8fafc;
 }
 
-.type-item.active {
-  border-color: var(--kg-primary);
+.catalog-item.active {
   background: var(--kg-primary-soft);
+  border-color: #bfdbfe;
 }
 
-.item-main {
+.cat-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.cat-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--kg-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.rel-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   min-width: 0;
   flex: 1;
 }
 
-.item-name {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--kg-text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.item-code {
-  font-size: 10.5px;
+.rel-endpoints {
+  font-size: 11px;
   color: var(--kg-text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  margin-top: 2px;
 }
 
-.dot-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
+.cat-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
   border-radius: 999px;
-  font-size: 11px;
-  font-weight: 800;
+  flex-shrink: 0;
 }
 
-.dot-badge.err {
-  background: #fef2f2;
+.cat-badge.warn {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.cat-badge.err {
+  background: #fee2e2;
   color: #dc2626;
-  border: 1px solid #fca5a5;
 }
 
-.dot-badge.warn {
-  background: #fffbeb;
-  color: #d97706;
-  border: 1px solid #fcd34d;
-}
-
+/* Center Canvas + Overlay 360px Editor Panel */
 .canvas-col {
+  position: relative;
   min-width: 0;
+  min-height: 0;
   height: 100%;
 }
 
-.editor-col {
-  padding: 12px 14px;
-  overflow-y: auto;
+.editor-panel {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  bottom: 12px;
+  width: 360px;
+  z-index: 30;
+  background: #ffffff;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  overflow: hidden;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
 }
 
 .editor-head {
+  height: 48px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--kg-border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--kg-border);
+  flex-shrink: 0;
+}
+
+.editor-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.head-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  flex-shrink: 0;
 }
 
 .editor-title {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 700;
   color: var(--kg-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.editor-sub {
-  font-size: 11px;
-  color: var(--kg-primary);
-  margin-top: 2px;
+.editor-head-acts {
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 
-.ungrounded-box {
-  background: #fffbeb;
-  border: 1px dashed #d97706;
-  border-radius: 10px;
-  padding: 10px;
-  font-size: 12px;
-  color: #92400e;
+.editor-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 14px;
 }
 
-.ug-line {
-  line-height: 1.45;
+.commonsense-card {
+  padding: 12px;
+  border-radius: 10px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
-.ug-actions {
+.cs-text {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #92400e;
+  line-height: 1.5;
+}
+
+.cs-note {
+  font-size: 12px;
+  color: #a16207;
+  line-height: 1.5;
+}
+
+.cs-actions {
   display: flex;
   gap: 8px;
-  margin-top: 4px;
 }
 
-.editor-form :deep(.el-form-item) {
-  margin-bottom: 10px;
+.clean-form :deep(.el-form-item) {
+  margin-bottom: 12px;
 }
 
-.form-row-2 {
+.endpoint-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  gap: 10px;
 }
 
-.props-section,
-.evidence-section {
+.sub-block {
+  border-top: 1px solid var(--kg-border);
+  padding-top: 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  border-top: 1px solid var(--kg-border);
-  padding-top: 10px;
+}
+
+.sub-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--kg-text-secondary);
 }
 
 .prop-list {
@@ -969,44 +1279,78 @@ function handleRelTypeChange(oldVal: string, newVal: string) {
   gap: 6px;
 }
 
-.prop-edit-row {
+.prop-row {
   display: grid;
-  grid-template-columns: 1fr 92px 54px 26px;
-  gap: 5px;
+  grid-template-columns: 1fr 78px auto 26px;
+  gap: 6px;
   align-items: center;
 }
 
-.ev-mini-card {
+.ev-card {
+  padding: 9px 10px;
+  border-radius: 8px;
   background: #f8fafc;
   border: 1px solid var(--kg-border);
-  border-radius: 8px;
-  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
-.ev-mini-meta {
-  font-size: 10.5px;
-  color: var(--kg-primary);
-  margin-bottom: 4px;
+.ev-meta {
+  font-size: 11px;
+  color: var(--kg-text-muted);
 }
 
-.ev-mini-text {
+.ev-body {
   font-size: 12px;
-  color: #334155;
-  line-height: 1.5;
+  color: var(--kg-text-primary);
+  line-height: 1.55;
 }
 
 .ev-empty {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--kg-text-muted);
-  background: #f8fafc;
-  padding: 8px 10px;
-  border-radius: 8px;
+  line-height: 1.5;
 }
 
-.editor-empty {
-  margin: auto 0;
-  text-align: center;
-  padding: 24px 12px;
-  color: var(--kg-text-secondary);
+.adv-block {
+  border-top: 1px solid var(--kg-border);
+  padding-top: 10px;
+}
+
+.adv-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border: none;
+  background: transparent;
+  padding: 4px 0;
+  font-size: 12px;
+  color: var(--kg-text-muted);
+  cursor: pointer;
+}
+
+.adv-toggle:hover {
+  color: var(--kg-primary);
+}
+
+.adv-body {
+  margin-top: 10px;
+  padding: 10px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid var(--kg-border);
+}
+
+.slide-panel-enter-active,
+.slide-panel-leave-active {
+  transition: transform 0.18s ease, opacity 0.18s ease;
+}
+
+.slide-panel-enter-from,
+.slide-panel-leave-to {
+  transform: translateX(20px);
+  opacity: 0;
 }
 </style>
