@@ -23,6 +23,17 @@ const llmDialogOpen = ref(false)
 const mcpDrawerOpen = ref(false)
 const createProjectOpen = ref(false)
 const creatingProject = ref(false)
+const metricsPopoverRef = ref<{ close: () => void } | null>(null)
+
+function openLlmDialog() {
+  metricsPopoverRef.value?.close()
+  llmDialogOpen.value = true
+}
+
+function openMcpDrawer() {
+  metricsPopoverRef.value?.close()
+  mcpDrawerOpen.value = true
+}
 
 const projectForm = reactive({
   name: '',
@@ -223,14 +234,14 @@ async function handleDeleteCurrentProject() {
 
       <!-- Right Action Controls -->
       <div class="topbar-right">
-        <MetricsPopover />
+        <MetricsPopover ref="metricsPopoverRef" />
 
         <button
           type="button"
           class="action-chip"
           :class="{ real: store.llmConfig?.effectiveMode === 'real' }"
           title="查看或热切换运行态大模型"
-          @click="llmDialogOpen = true"
+          @click="openLlmDialog"
         >
           <el-icon><Cpu /></el-icon>
           <span>{{ llmBadgeLabel }}</span>
@@ -240,7 +251,7 @@ async function handleDeleteCurrentProject() {
           type="button"
           class="action-chip"
           title="打开 MCP 协议工具调试抽屉"
-          @click="mcpDrawerOpen = true"
+          @click="openMcpDrawer"
         >
           <el-icon><Connection /></el-icon>
           <span>MCP 调试</span>

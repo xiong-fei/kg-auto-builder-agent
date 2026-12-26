@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { Refresh, Link } from '@element-plus/icons-vue'
 import { useWorkbenchStore } from '@/stores/useWorkbenchStore'
 
 const store = useWorkbenchStore()
+const visible = ref(false)
 
 const neo4jOk = computed(() => store.metrics?.neo4j?.connected ?? false)
 const pgOk = computed(() => store.metrics?.pgvector?.connected ?? false)
@@ -14,10 +15,16 @@ const browserUrl = computed(() => store.metrics?.neo4j?.browserUrl || 'http://lo
 function handleRefresh() {
   void store.refreshMetrics()
 }
+
+function close() {
+  visible.value = false
+}
+
+defineExpose({ close })
 </script>
 
 <template>
-  <el-popover placement="bottom-end" :width="340" trigger="click">
+  <el-popover v-model:visible="visible" placement="bottom-end" :width="340" trigger="click">
     <template #reference>
       <button class="metric-chip" :class="{ ok: allOk, warn: !allOk }" type="button">
         <span class="dot" :class="{ green: allOk, amber: !allOk }" />

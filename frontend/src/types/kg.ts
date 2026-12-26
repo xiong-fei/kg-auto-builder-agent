@@ -300,6 +300,7 @@ export interface EvidenceChunk {
   lineStart?: number
   lineEnd?: number
   content: string
+  quote?: string
   snippet?: string
 }
 

@@ -666,7 +666,7 @@ watch([filterState, filterKind], () => {
 
           <el-table-column label="冲突 Diff / 关键属性摘要" min-width="280">
             <template #default="{ row }">
-              <div v-if="extractConflictDiffs(row).length > 0" class="inline-diffs">
+              <div v-if="row.reviewState === 'CONFLICT' && extractConflictDiffs(row).length > 0" class="inline-diffs">
                 <div
                   v-for="diff in extractConflictDiffs(row)"
                   :key="diff.field"
@@ -684,6 +684,7 @@ watch([filterState, filterKind], () => {
               <div v-else class="prop-preview">
                 {{
                   Object.entries(row.properties || {})
+                    .filter(([k]) => !k.startsWith('_'))
                     .slice(0, 3)
                     .map(([k, v]) => `${k}: ${v}`)
                     .join(' · ') || '-'

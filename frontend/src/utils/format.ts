@@ -39,40 +39,58 @@ export function highlightEvidenceText(content: string, snippets: string[]): stri
   const validSnippets = snippets
     .map((s) => s?.trim())
     .filter((s): s is string => Boolean(s && s.length >= 2))
-    .sort((a, b) => b.length - a.length)
 
   if (validSnippets.length === 0) return safeContent
 
   let result = safeContent
   for (const snippet of validSnippets) {
+    // 1. 优先精确子串匹配（保留原始顺序，避免跨文档短词误伤）
     const escapedSnippet = escapeHtml(snippet)
     const regexSafe = escapedSnippet.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    if (regexSafe.length < 2) continue
-    try {
-      const re = new RegExp(`(${regexSafe})`, 'gi')
-      if (re.test(result)) {
-        result = result.replace(re, '<mark class="kg-highlight-mark">$1</mark>')
-        break
+    if (regexSafe.length >= 2) {
+      try {
+        const exactRe = new RegExp(`(${regexSafe})`, 'gi')
+        if (exactRe.test(result)) {
+          return result.replace(exactRe, '<mark class="kg-highlight-mark">$1</mark>')
+        }
+      } catch {
+        // continue to tolerant match
       }
-      // Fallback: try shorter clause before punctuation or parenthetical
-      const clauses = snippet
-        .split(/[，。；;、\n（(）)]/)
-        .map((c) => c.trim())
-        .filter((c) => c.length >= 4)
-        .sort((a, b) => b.length - a.length)
-      let matchedClause = false
-      for (const clause of clauses) {
-        const ec = escapeHtml(clause).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    }
+
+    // 2. 兼容 Markdown 加粗 ** 差异与多空白的精准行段匹配
+    const stripped = snippet.replace(/\*\*/g, '').replace(/\s+/g, ' ').trim()
+    if (stripped.length >= 4) {
+      const escapedStripped = escapeHtml(stripped)
+      const tolerantPattern = escapedStripped
+        .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        .replace(/\s+/g, '(?:\\*\\*)?\\s+(?:\\*\\*)?')
+      try {
+        const mdRe = new RegExp(`((?:\\*\\*)?${tolerantPattern}(?:\\*\\*)?)`, 'gi')
+        if (mdRe.test(result)) {
+          return result.replace(mdRe, '<mark class="kg-highlight-mark">$1</mark>')
+        }
+      } catch {
+        // continue to clause fallback
+      }
+    }
+
+    // 3. 兜底：按标点切分取最长核心子句（>=6 字符）精准标黄
+    const clauses = stripped
+      .split(/[，。；;、\n（(）)]/)
+      .map((c) => c.trim())
+      .filter((c) => c.length >= 6)
+      .sort((a, b) => b.length - a.length)
+    for (const clause of clauses) {
+      const ec = escapeHtml(clause).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      try {
         const cre = new RegExp(`(${ec})`, 'gi')
         if (cre.test(result)) {
-          result = result.replace(cre, '<mark class="kg-highlight-mark">$1</mark>')
-          matchedClause = true
-          break
+          return result.replace(cre, '<mark class="kg-highlight-mark">$1</mark>')
         }
+      } catch {
+        // ignore
       }
-      if (matchedClause) break
-    } catch {
-      // Ignore malformed regex
     }
   }
   return result

@@ -2,14 +2,10 @@ package com.kgbuilder.agent;
 
 import com.kgbuilder.config.KgProperties;
 import io.agentscope.core.ReActAgent;
-import io.agentscope.core.embedding.EmbeddingModel;
-import io.agentscope.core.embedding.dashscope.DashScopeTextEmbedding;
-import io.agentscope.core.embedding.openai.OpenAITextEmbedding;
 import io.agentscope.core.middleware.MiddlewareBase;
 import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.tool.Toolkit;
-import io.agentscope.extensions.model.dashscope.DashScopeChatModel;
 import io.agentscope.extensions.model.openai.OpenAIChatModel;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -18,14 +14,20 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.regex.Pattern;
 
 /**
  * 运行态 LLM & AgentScope 2.0.5 模型配置管理器。
- * 支持热切 mode (auto/real/mock)、provider (dashscope/openai)、apiKey/baseUrl/model，
- * 全部配置仅存内存，绝不回传明文 Key 或落盘写入。
+ * - 支持热切 mode (auto/real/mock)、provider (dashscope/openai)、apiKey/baseUrl/model（仅存内存，绝不落盘）；
+ * - DashScope 统一走官方 OpenAI 兼容协议端点 (https://dashscope.aliyuncs.com/compatible-mode/v1) 接入 AgentScope OpenAIChatModel，
+ *   彻底规避原 DashScopeChatModel HTTP 400 及缺失可选 dashscope-sdk-java 类的问题；
+ * - 内置运行态配置变更版本号，供 EmbeddingClient 等组件在热更新配置时立即重置熔断器。
  */
 @Service
 public class RuntimeLlmConfigService {
+
+    public static final String DASHSCOPE_COMPAT_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1";
+    private static final Pattern SECRET_PATTERN = Pattern.compile("sk-[A-Za-z0-9_\\-]{6,}");
 
     private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
     private final int embeddingDimensions;
@@ -38,6 +40,7 @@ public class RuntimeLlmConfigService {
     private String model;
     private String embeddingModel;
     private String embeddingBaseUrl;
+    private long configRevision = 1L;
 
     public RuntimeLlmConfigService(KgProperties properties) {
         KgProperties.Llm llm = properties.getLlm();
@@ -52,26 +55,26 @@ public class RuntimeLlmConfigService {
             this.configuredMode = "dashscope".equalsIgnoreCase(llm.getMode()) ? "real" : rawMode;
             this.provider = "dashscope";
             this.apiKey = safeTrim(llm.getDashscope().getApiKey());
-            this.baseUrl = llm.getDashscope().getBaseUrl();
+            this.baseUrl = normalizeDashScopeCompatUrl(llm.getDashscope().getBaseUrl());
             this.model = llm.getDashscope().getModel();
             this.embeddingModel = llm.getDashscope().getEmbeddingModel();
-            this.embeddingBaseUrl = llm.getDashscope().getBaseUrl();
+            this.embeddingBaseUrl = this.baseUrl;
         } else if ("openai".equalsIgnoreCase(llm.getMode()) || ("auto".equals(rawMode) && hasOa)) {
             this.configuredMode = "openai".equalsIgnoreCase(llm.getMode()) ? "real" : rawMode;
             this.provider = "openai";
             this.apiKey = safeTrim(llm.getOpenai().getApiKey());
-            this.baseUrl = llm.getOpenai().getBaseUrl();
+            this.baseUrl = safeTrim(llm.getOpenai().getBaseUrl());
             this.model = llm.getOpenai().getModel();
             this.embeddingModel = llm.getOpenai().getEmbeddingModel();
-            this.embeddingBaseUrl = llm.getOpenai().getEmbeddingBaseUrl();
+            this.embeddingBaseUrl = safeTrim(llm.getOpenai().getEmbeddingBaseUrl());
         } else {
             this.configuredMode = rawMode;
             this.provider = "dashscope";
             this.apiKey = "";
-            this.baseUrl = llm.getDashscope().getBaseUrl();
+            this.baseUrl = DASHSCOPE_COMPAT_BASE_URL;
             this.model = llm.getDashscope().getModel();
             this.embeddingModel = llm.getDashscope().getEmbeddingModel();
-            this.embeddingBaseUrl = llm.getDashscope().getBaseUrl();
+            this.embeddingBaseUrl = DASHSCOPE_COMPAT_BASE_URL;
         }
     }
 
@@ -84,7 +87,7 @@ public class RuntimeLlmConfigService {
             map.put("mode", configuredMode);
             map.put("configuredMode", configuredMode);
             map.put("effectiveMode", effective);
-            map.put("provider", "mock".equals(effective) ? provider : provider);
+            map.put("provider", provider);
             map.put("activeProvider", "mock".equals(effective) ? "mock" : provider);
             map.put("configuredProvider", provider);
             map.put("hasApiKey", validKey);
@@ -114,7 +117,6 @@ public class RuntimeLlmConfigService {
             }
             if (req.containsKey("apiKey") && req.get("apiKey") != null) {
                 String incoming = String.valueOf(req.get("apiKey")).trim();
-                // 避免前端回填脱敏串覆盖原 Key
                 if (!incoming.contains("****")) {
                     this.apiKey = incoming;
                 }
@@ -122,9 +124,9 @@ public class RuntimeLlmConfigService {
             if (req.containsKey("baseUrl") && req.get("baseUrl") != null) {
                 String u = String.valueOf(req.get("baseUrl")).trim();
                 if (StringUtils.hasText(u)) {
-                    this.baseUrl = u;
+                    this.baseUrl = "dashscope".equals(this.provider) ? normalizeDashScopeCompatUrl(u) : u;
                     if (!req.containsKey("embeddingBaseUrl")) {
-                        this.embeddingBaseUrl = u;
+                        this.embeddingBaseUrl = this.baseUrl;
                     }
                 }
             }
@@ -143,9 +145,10 @@ public class RuntimeLlmConfigService {
             if (req.containsKey("embeddingBaseUrl") && req.get("embeddingBaseUrl") != null) {
                 String eu = String.valueOf(req.get("embeddingBaseUrl")).trim();
                 if (StringUtils.hasText(eu)) {
-                    this.embeddingBaseUrl = eu;
+                    this.embeddingBaseUrl = "dashscope".equals(this.provider) ? normalizeDashScopeCompatUrl(eu) : eu;
                 }
             }
+            this.configRevision++;
         } finally {
             lock.writeLock().unlock();
         }
@@ -156,6 +159,15 @@ public class RuntimeLlmConfigService {
         lock.readLock().lock();
         try {
             return "real".equals(resolveEffectiveModeLocked());
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    public long getConfigRevision() {
+        lock.readLock().lock();
+        try {
+            return configRevision;
         } finally {
             lock.readLock().unlock();
         }
@@ -182,62 +194,57 @@ public class RuntimeLlmConfigService {
         return timeoutSeconds;
     }
 
+    /**
+     * 供 EmbeddingClient 直接读取的轻量不可变快照（避免在外部泄漏配置锁）。
+     */
+    public Optional<EmbeddingEndpointConfig> getEmbeddingEndpointConfig() {
+        lock.readLock().lock();
+        try {
+            if (!"real".equals(resolveEffectiveModeLocked())) {
+                return Optional.empty();
+            }
+            String effectiveUrl = StringUtils.hasText(embeddingBaseUrl) ? embeddingBaseUrl : baseUrl;
+            if ("dashscope".equals(provider)) {
+                effectiveUrl = normalizeDashScopeCompatUrl(effectiveUrl);
+            }
+            if (!StringUtils.hasText(effectiveUrl) || !isValidKey(apiKey)) {
+                return Optional.empty();
+            }
+            return Optional.of(new EmbeddingEndpointConfig(
+                    provider,
+                    effectiveUrl,
+                    apiKey,
+                    StringUtils.hasText(embeddingModel) ? embeddingModel : "text-embedding-v3",
+                    embeddingDimensions,
+                    configRevision
+            ));
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /**
+     * 统一通过 AgentScope 2.0.5 OpenAIChatModel 对接 DashScope 兼容模式及所有 OpenAI 兼容模型。
+     */
     public Optional<Model> createChatModel(double temperature) {
         lock.readLock().lock();
         try {
             if (!"real".equals(resolveEffectiveModeLocked())) {
                 return Optional.empty();
             }
+            String effectiveBaseUrl = "dashscope".equals(provider)
+                    ? normalizeDashScopeCompatUrl(baseUrl)
+                    : normalizeOpenAiBaseUrl(baseUrl);
             GenerateOptions options = GenerateOptions.builder()
                     .temperature(temperature)
                     .build();
-            if ("dashscope".equals(provider) && (baseUrl == null || !baseUrl.contains("compatible-mode"))) {
-                return Optional.of(
-                        DashScopeChatModel.builder()
-                                .apiKey(apiKey)
-                                .baseUrl(baseUrl)
-                                .modelName(model)
-                                .stream(false)
-                                .defaultOptions(options)
-                                .build()
-                );
-            }
             return Optional.of(
                     OpenAIChatModel.builder()
                             .apiKey(apiKey)
-                            .baseUrl(baseUrl)
+                            .baseUrl(effectiveBaseUrl)
                             .modelName(model)
                             .stream(false)
                             .generateOptions(options)
-                            .build()
-            );
-        } finally {
-            lock.readLock().unlock();
-        }
-    }
-
-    public Optional<EmbeddingModel> createEmbeddingModel() {
-        lock.readLock().lock();
-        try {
-            if (!"real".equals(resolveEffectiveModeLocked())) {
-                return Optional.empty();
-            }
-            if ("dashscope".equals(provider)) {
-                return Optional.of(
-                        DashScopeTextEmbedding.builder()
-                                .apiKey(apiKey)
-                                .baseUrl(embeddingBaseUrl)
-                                .modelName(embeddingModel)
-                                .dimensions(embeddingDimensions)
-                                .build()
-                );
-            }
-            return Optional.of(
-                    OpenAITextEmbedding.builder()
-                            .apiKey(apiKey)
-                            .baseUrl(embeddingBaseUrl)
-                            .modelName(embeddingModel)
-                            .dimensions(embeddingDimensions)
                             .build()
             );
         } finally {
@@ -269,11 +276,45 @@ public class RuntimeLlmConfigService {
         });
     }
 
+    /**
+     * 安全截断并脱敏异常摘要，严禁将任何 API Key 输出到日志或前端 Trace。
+     */
+    public static String safeErrorSummary(Throwable ex) {
+        if (ex == null) {
+            return "unknown error";
+        }
+        String raw = ex.getClass().getSimpleName() + ": " + (ex.getMessage() == null ? "" : ex.getMessage());
+        if (ex.getCause() != null && ex.getCause().getMessage() != null && !raw.contains(ex.getCause().getMessage())) {
+            raw += " | cause=" + ex.getCause().getMessage();
+        }
+        String sanitized = SECRET_PATTERN.matcher(raw).replaceAll("sk-****");
+        sanitized = sanitized.replaceAll("\\s+", " ").trim();
+        return sanitized.length() <= 220 ? sanitized : sanitized.substring(0, 220) + "...";
+    }
+
     private String resolveEffectiveModeLocked() {
         if ("mock".equals(configuredMode)) {
             return "mock";
         }
         return isValidKey(apiKey) ? "real" : "mock";
+    }
+
+    public static String normalizeDashScopeCompatUrl(String url) {
+        if (!StringUtils.hasText(url)) {
+            return DASHSCOPE_COMPAT_BASE_URL;
+        }
+        String trimmed = url.trim().replaceAll("/+$", "");
+        if (trimmed.contains("dashscope.aliyuncs.com") && !trimmed.contains("/compatible-mode")) {
+            return trimmed + "/compatible-mode/v1";
+        }
+        return trimmed;
+    }
+
+    private static String normalizeOpenAiBaseUrl(String url) {
+        if (!StringUtils.hasText(url)) {
+            return "https://api.deepseek.com/v1";
+        }
+        return url.trim().replaceAll("/+$", "");
     }
 
     private static String normalizeMode(String mode) {
@@ -309,4 +350,13 @@ public class RuntimeLlmConfigService {
         }
         return key.substring(0, 4) + "****" + key.substring(key.length() - 4);
     }
+
+    public record EmbeddingEndpointConfig(
+            String provider,
+            String baseUrl,
+            String apiKey,
+            String modelName,
+            int dimensions,
+            long configRevision
+    ) {}
 }

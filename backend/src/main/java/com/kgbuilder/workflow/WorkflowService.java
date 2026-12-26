@@ -638,13 +638,21 @@ public class WorkflowService {
             ev.put("documentId", loc.getDocumentId());
             ev.put("filename", loc.getFilename());
             ev.put("chunkId", loc.getChunkId());
+            ev.put("chunkIndex", loc.getChunkIndex());
             ev.put("pageStart", loc.getPageStart());
+            ev.put("pageEnd", loc.getPageEnd());
             ev.put("lineStart", loc.getLineStart());
             ev.put("lineEnd", loc.getLineEnd());
             ev.put("quote", loc.getQuote());
+            ev.put("snippet", (loc.getQuote() != null && !loc.getQuote().isBlank()) ? loc.getQuote() : loc.getSnippet());
             if (loc.getChunkId() != null) {
                 KgDocumentChunk chunk = chunkMapper.selectById(loc.getChunkId());
-                ev.put("content", chunk != null ? chunk.getContent() : loc.getSnippet());
+                if (chunk != null) {
+                    ev.put("chunkIndex", chunk.getChunkIndex());
+                    ev.put("content", chunk.getContent());
+                } else {
+                    ev.put("content", loc.getSnippet());
+                }
             } else {
                 ev.put("content", loc.getSnippet());
             }

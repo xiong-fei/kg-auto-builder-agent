@@ -344,6 +344,7 @@ watch(
 
 .trace-card {
   display: flex;
+  flex-shrink: 0;
   border: 1px solid var(--kg-border);
   border-radius: 10px;
   background: #ffffff;

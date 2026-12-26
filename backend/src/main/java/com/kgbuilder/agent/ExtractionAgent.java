@@ -212,10 +212,11 @@ public class ExtractionAgent {
                         "AgentScope LLM 分批抽取完成", Map.of("extractedRecords", all.size()));
                 return all;
             }
-        } catch (Exception ex) {
-            log.warn("AgentScope real ExtractionAgent failed, fallback to deterministic extractor: {}", ex.getMessage());
+        } catch (Throwable ex) {
+            String errSummary = RuntimeLlmConfigService.safeErrorSummary(ex);
+            log.warn("AgentScope real ExtractionAgent failed, fallback to deterministic extractor: {}", errSummary);
             trace.emit("ExtractionAgent", "EXTRACTING_DATA", "WARN",
-                    "远端 LLM 抽取失败，已自动切换高保真确定性抽取引擎", Map.of("reason", ex.getMessage()));
+                    "远端 LLM 抽取失败，已自动切换高保真确定性抽取引擎", Map.of("reason", errSummary));
         }
         return null;
     }
@@ -315,14 +316,14 @@ public class ExtractionAgent {
         );
         List<String> storage1Ev = new ArrayList<>();
         List<SourceLocatorDto> storage1Locs = new ArrayList<>();
-        storage1Ev.add("白皮书（竣工铭牌口径）：额定容量：40 MWh（竣工铭牌标称值）");
-        storage1Locs.add(findLocator(doc1, docChunks, "40 MWh", "额定容量：40 MWh（竣工铭牌标称值）"));
+        storage1Ev.add("额定容量：40 MWh（竣工铭牌标称值）");
+        storage1Locs.add(findLocator(doc1, docChunks, "额定容量：40 MWh", "额定容量：40 MWh（竣工铭牌标称值）"));
         if (doc2 != null) {
             Map<String, Object> conflicts = new LinkedHashMap<>();
             conflicts.put("ratedCapacity", List.of("40 MWh（白皮书竣工铭牌）", "42 MWh（运维规程扩容核定）"));
             storage1Props.put("_conflicts", conflicts);
-            storage1Ev.add("运维规程（扩容台账口径）：额定容量：42 MWh（2026 年春季二期电池簇扩容验收后按 42 MWh 核算）");
-            storage1Locs.add(findLocator(doc2, docChunks, "42 MWh", "运维运行台账按 42 MWh 核算可用容量"));
+            storage1Ev.add("额定容量：42 MWh");
+            storage1Locs.add(findLocator(doc2, docChunks, "额定容量：42 MWh", "额定容量：42 MWh"));
         }
         records.add(buildEntityRecord(projectId, runId, doc1.getId(), "StorageStation", "星海一号磷酸铁锂储能站",
                 storage1Props, storage1Ev, storage1Locs, "EXPLICIT"));
@@ -354,14 +355,14 @@ public class ExtractionAgent {
         );
         List<String> pcsEv = new ArrayList<>();
         List<SourceLocatorDto> pcsLocs = new ArrayList<>();
-        pcsEv.add("白皮书（出厂参数）：PCS-A1 双向储能变流器，额定功率 5 MW，最大转换效率 98.5%");
-        pcsLocs.add(findLocator(doc1, docChunks, "PCS-A1 双向储能变流器", "额定功率 5 MW，最大转换效率 98.5%"));
+        pcsEv.add("额定功率 5 MW，最大转换效率 98.5%");
+        pcsLocs.add(findLocator(doc1, docChunks, "额定功率 5 MW", "额定功率 5 MW，最大转换效率 98.5%"));
         if (doc2 != null) {
             Map<String, Object> conflicts = new LinkedHashMap<>();
             conflicts.put("ratedPower", List.of("5 MW（白皮书出厂额定功率）", "4.5 MW（夏季高温降额运行口径）"));
             pcsProps.put("_conflicts", conflicts);
-            pcsEv.add("运维规程（夏季降额）：夏季环境温度高于 38℃ 时长期允许额定功率按 4.5 MW 控制");
-            pcsLocs.add(findLocator(doc2, docChunks, "4.5 MW", "长期允许额定功率按 4.5 MW 控制"));
+            pcsEv.add("额定功率：4.5 MW");
+            pcsLocs.add(findLocator(doc2, docChunks, "额定功率：4.5 MW", "额定功率：4.5 MW"));
         }
         records.add(buildEntityRecord(projectId, runId, doc1.getId(), "Equipment", "PCS-A1 双向储能变流器",
                 pcsProps, pcsEv, pcsLocs, "EXPLICIT"));
@@ -573,7 +574,7 @@ public class ExtractionAgent {
     private String extractMatchingLine(String content, String keyword, String fallback) {
         for (String line : content.split("\n")) {
             if (line.contains(keyword)) {
-                return line.replace("**", "").trim();
+                return line.trim();
             }
         }
         return fallback;

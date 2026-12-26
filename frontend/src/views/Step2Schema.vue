@@ -164,7 +164,7 @@ function deleteSelectedRelation() {
   markDirty()
 }
 
-function confirmKeepUngrounded() {
+async function confirmKeepUngrounded() {
   if (selectedEntity.value) {
     selectedEntity.value.userConfirmed = true
     selectedEntity.value.grounded = true
@@ -173,7 +173,12 @@ function confirmKeepUngrounded() {
     selectedRelation.value.grounded = true
   }
   markDirty()
-  ElMessage.success('已人工确认保留此类型')
+  // P2-2: 人工确认后立即保存并触发校验，同步刷新顶部红/黄角标
+  if (store.activeRunId) {
+    await handleValidateDraft()
+  } else {
+    ElMessage.success('已人工确认保留此类型')
+  }
 }
 
 function addPropertyToSelected() {
@@ -376,7 +381,7 @@ function handleRelTypeChange(oldVal: string, newVal: string) {
           :disabled="isAnalyzing || draftSchema.entityTypes.length === 0"
           @click="handleApproveAndPublish"
         >
-          ✅ 确认并发布 Schema 到 Neo4j
+          确认并发布 Schema 到 Neo4j
         </el-button>
       </div>
     </div>

@@ -149,10 +149,11 @@ public class SchemaDiscoveryAgent {
                     }
                 }
             }
-        } catch (Exception ex) {
-            log.warn("AgentScope real SchemaDiscovery failed, fallback to deterministic engine: {}", ex.getMessage());
+        } catch (Throwable ex) {
+            String errSummary = RuntimeLlmConfigService.safeErrorSummary(ex);
+            log.warn("AgentScope real SchemaDiscovery failed, fallback to deterministic engine: {}", errSummary);
             trace.emit("SchemaDiscoveryAgent", "ANALYZING_SCHEMA", "WARN",
-                    "远端 LLM 调用超时或格式异常，已平滑切换至确定性本体建模引擎", Map.of("reason", ex.getMessage()));
+                    "远端 LLM 调用异常，已平滑切换至确定性本体建模引擎", Map.of("reason", errSummary));
         }
         return null;
     }

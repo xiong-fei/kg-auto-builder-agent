@@ -1,10 +1,42 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Graph, type GraphData, type IElementEvent } from '@antv/g6'
+import { Graph, type GraphData, type IElementEvent, type LayoutOptions } from '@antv/g6'
 import { FullScreen, ZoomIn, ZoomOut } from '@element-plus/icons-vue'
 import type { EntityTypeDef, KgSchema, RelationTypeDef } from '@/types/kg'
 import { getEntityColor } from '@/constants/theme'
-import { createLayoutConfig, truncateLabel, type G6LayoutMode } from '@/utils/g6Theme'
+import { truncateLabel, type G6LayoutMode } from '@/utils/g6Theme'
+
+function createSchemaLayout(mode: G6LayoutMode): LayoutOptions {
+  if (mode === 'dagre') {
+    return {
+      type: 'dagre',
+      rankdir: 'LR',
+      nodesep: 68,
+      ranksep: 132
+    }
+  }
+  if (mode === 'circular') {
+    return {
+      type: 'circular',
+      radius: 250
+    }
+  }
+  return {
+    type: 'd3-force',
+    preventOverlap: true,
+    nodeSize: 170,
+    collide: {
+      radius: 96,
+      strength: 1
+    },
+    link: {
+      distance: 230
+    },
+    manyBody: {
+      strength: -820
+    }
+  }
+}
 
 export interface SchemaSelection {
   kind: 'ENTITY' | 'RELATION'
@@ -158,7 +190,7 @@ async function renderSchemaGraph() {
 async function switchLayout(mode: G6LayoutMode) {
   layoutMode.value = mode
   if (!graph || graph.destroyed) return
-  graph.setLayout(createLayoutConfig(mode))
+  graph.setLayout(createSchemaLayout(mode))
   await graph.layout()
   await graph.fitView()
 }
@@ -183,7 +215,7 @@ onMounted(async () => {
     autoResize: true,
     padding: 40,
     data: buildGraphData(),
-    layout: createLayoutConfig(layoutMode.value),
+    layout: createSchemaLayout(layoutMode.value),
     behaviors: ['drag-canvas', 'zoom-canvas', 'drag-element'],
     node: {
       type: 'rect',

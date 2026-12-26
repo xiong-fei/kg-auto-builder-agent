@@ -99,6 +99,9 @@ function buildGraphData(): GraphData {
         fill: '#FFFFFF',
         stroke: color,
         lineWidth: 2.4,
+        opacity: 1,
+        labelOpacity: 1,
+        halo: false,
         labelText: truncateLabel(title, 14),
         labelPlacement: 'bottom' as const,
         labelOffsetY: 6,
@@ -125,6 +128,9 @@ function buildGraphData(): GraphData {
     style: {
       stroke: '#94A3B8',
       lineWidth: 1.6,
+      opacity: 1,
+      labelOpacity: 1,
+      shadowBlur: 0,
       endArrow: true,
       endArrowSize: 7,
       labelText: e.type,
@@ -175,8 +181,24 @@ async function applyHighlightStates(shouldFit = true) {
   }
 
   try {
-    await graph.setElementState(stateMap, true)
-    if (shouldFit && active) {
+    await graph.setElementState(stateMap, false)
+    if (!active) {
+      // P1-2: 强制还原所有节点与边的默认不透明度，彻底清除 G6 v5 dimmed 残影
+      graph.updateNodeData(
+        filteredNodes.value.map((n) => ({
+          id: n.id,
+          style: { opacity: 1, labelOpacity: 1, halo: false }
+        }))
+      )
+      graph.updateEdgeData(
+        filteredEdges.value.map((e) => ({
+          id: e.id,
+          style: { opacity: 1, labelOpacity: 1, shadowBlur: 0 }
+        }))
+      )
+      await graph.draw()
+    }
+    if (shouldFit) {
       await graph.fitView()
     }
   } catch {
@@ -282,7 +304,8 @@ onMounted(async () => {
           labelFill: '#4C1D95'
         },
         dimmed: {
-          opacity: 0.18
+          opacity: 0.18,
+          labelOpacity: 0.2
         }
       }
     },
@@ -293,13 +316,15 @@ onMounted(async () => {
           stroke: '#7C3AED',
           lineWidth: 3.2,
           opacity: 1,
+          labelOpacity: 1,
           shadowColor: 'rgba(124, 58, 237, 0.45)',
           shadowBlur: 10,
           labelFill: '#5B21B6',
           labelFontWeight: 700
         },
         dimmed: {
-          opacity: 0.18
+          opacity: 0.18,
+          labelOpacity: 0.2
         }
       }
     }

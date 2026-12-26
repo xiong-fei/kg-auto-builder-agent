@@ -97,7 +97,7 @@ async function handleSave() {
   <el-dialog
     :model-value="modelValue"
     title="🧠 运行态大模型配置（热更新，不落盘）"
-    width="540px"
+    width="600px"
     @update:model-value="emit('update:modelValue', $event)"
   >
     <div class="current-state-box">
@@ -118,7 +118,7 @@ async function handleSave() {
 
     <el-form label-width="112px" class="llm-form">
       <el-form-item label="运行模式">
-        <el-radio-group v-model="form.mode">
+        <el-radio-group v-model="form.mode" class="mode-radio-group">
           <el-radio-button value="auto">自动（有 Key 切真模型）</el-radio-button>
           <el-radio-button value="real">强制真实模型</el-radio-button>
           <el-radio-button value="mock">离线 Mock 兜底</el-radio-button>
@@ -198,5 +198,16 @@ async function handleSave() {
 
 .llm-form {
   margin-top: 8px;
+}
+
+.mode-radio-group {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.mode-radio-group :deep(.el-radio-button__inner) {
+  padding: 8px 13px;
+  white-space: nowrap;
 }
 </style>

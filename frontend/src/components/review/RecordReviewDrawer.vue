@@ -375,12 +375,12 @@ async function handleSavePropsOnly() {
               <div class="ev-anchor-bar">
                 <span class="ev-filename">{{ ev.filename }}</span>
                 <span class="anchor-capsule kg-mono">
-                  #{{ ev.chunkIndex ?? ev.chunkId ?? idx }} · P{{ ev.pageStart ?? 1 }} · L{{ ev.lineStart ?? 1 }}-L{{ ev.lineEnd ?? ev.lineStart ?? 1 }}
+                  #{{ ev.chunkIndex ?? idx }} · P{{ ev.pageStart ?? 1 }} · L{{ ev.lineStart ?? 1 }}-L{{ ev.lineEnd ?? ev.lineStart ?? 1 }}
                 </span>
               </div>
               <div
                 class="ev-content"
-                v-html="highlightEvidenceText(ev.content, ev.snippet ? [ev.snippet, ...allSnippets] : allSnippets)"
+                v-html="highlightEvidenceText(ev.content, (ev.quote || ev.snippet) ? ([ev.quote, ev.snippet].filter(Boolean) as string[]) : allSnippets)"
               />
             </el-tab-pane>
           </el-tabs>
