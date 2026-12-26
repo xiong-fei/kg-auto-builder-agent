@@ -168,7 +168,7 @@ public class GraphQAAgent {
             Msg reply = agentOpt.get().call(
                     Msg.builder().name("user").role(MsgRole.USER)
                             .content(TextBlock.builder().text(ctx.toString()).build()).build()
-            ).block(Duration.ofSeconds(25));
+            ).block(Duration.ofSeconds(45));
 
             if (reply != null && reply.getTextContent() != null && !reply.getTextContent().isBlank()) {
                 agentSteps.add(step(agentSteps.size() + 1, "agentscope_react_synthesis",

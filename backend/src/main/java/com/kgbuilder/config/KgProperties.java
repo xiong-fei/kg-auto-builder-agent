@@ -74,6 +74,8 @@ public class KgProperties {
 
     public static class Llm {
         private String mode = "auto";
+        private String embeddingMode = "auto";
+        private DeepSeek deepseek = new DeepSeek();
         private DashScope dashscope = new DashScope();
         private OpenAi openai = new OpenAi();
         private int embeddingDimensions = 1024;
@@ -85,6 +87,22 @@ public class KgProperties {
 
         public void setMode(String mode) {
             this.mode = mode;
+        }
+
+        public String getEmbeddingMode() {
+            return embeddingMode;
+        }
+
+        public void setEmbeddingMode(String embeddingMode) {
+            this.embeddingMode = embeddingMode;
+        }
+
+        public DeepSeek getDeepseek() {
+            return deepseek;
+        }
+
+        public void setDeepseek(DeepSeek deepseek) {
+            this.deepseek = deepseek;
         }
 
         public DashScope getDashscope() {
@@ -117,6 +135,36 @@ public class KgProperties {
 
         public void setTimeoutSeconds(int timeoutSeconds) {
             this.timeoutSeconds = timeoutSeconds;
+        }
+    }
+
+    public static class DeepSeek {
+        private String apiKey = "";
+        private String baseUrl = "https://api.deepseek.com/v1";
+        private String model = "deepseek-chat";
+
+        public String getApiKey() {
+            return apiKey;
+        }
+
+        public void setApiKey(String apiKey) {
+            this.apiKey = apiKey;
+        }
+
+        public String getBaseUrl() {
+            return baseUrl;
+        }
+
+        public void setBaseUrl(String baseUrl) {
+            this.baseUrl = baseUrl;
+        }
+
+        public String getModel() {
+            return model;
+        }
+
+        public void setModel(String model) {
+            this.model = model;
         }
     }
 

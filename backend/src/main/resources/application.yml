@@ -8,6 +8,11 @@ server:
 spring:
   application:
     name: kg-auto-builder-backend
+  config:
+    import:
+      - optional:file:.env[.properties]
+      - optional:file:backend/.env[.properties]
+      - optional:file:../.env[.properties]
   servlet:
     multipart:
       max-file-size: 20MB
@@ -37,23 +42,28 @@ kg:
     password: ${NEO4J_PASSWORD:kgbuilder123}
     database: ${NEO4J_DATABASE:neo4j}
   llm:
-    # auto: 优先使用已配置的 DashScope / OpenAI 兼容 API Key；均未配置时降级到本地确定性规则引擎
-    # dashscope: 强制使用 DashScopeChatModel
-    # openai: 强制使用 OpenAIChatModel（支持 DeepSeek / SiliconFlow / OneAPI / vLLM 等 OpenAI 兼容接口）
-    # mock: 强制使用本地确定性规则兜底，不发起外部 LLM 请求
+    # auto: 优先 DeepSeek 分组 (DEEPSEEK_API_KEY) -> OpenAI 兼容 (OPENAI_API_KEY) -> DashScope (DASHSCOPE_API_KEY)；均未配置降级本地确定性引擎
+    # real: 强制真模型
+    # mock: 强制本地确定性演示模式
     mode: ${KG_LLM_MODE:auto}
-    dashscope:
-      api-key: ${DASHSCOPE_API_KEY:}
-      base-url: ${DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com}
-      model: ${DASHSCOPE_MODEL:qwen-plus}
-      embedding-model: ${DASHSCOPE_EMBEDDING_MODEL:text-embedding-v3}
+    # Embedding 模式: auto | remote | local（DeepSeek 分组无 /embeddings 端点时自动 0ms 走本地 1024 维确定性语义向量）
+    embedding-mode: ${KG_EMBEDDING_MODE:auto}
+    deepseek:
+      api-key: ${DEEPSEEK_API_KEY:}
+      base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com/v1}
+      model: ${DEEPSEEK_MODEL:deepseek-chat}
     openai:
       api-key: ${OPENAI_API_KEY:}
-      base-url: ${OPENAI_BASE_URL:https://api.deepseek.com}
+      base-url: ${OPENAI_BASE_URL:https://api.deepseek.com/v1}
       model: ${OPENAI_MODEL:deepseek-chat}
       embedding-api-key: ${OPENAI_EMBEDDING_API_KEY:${OPENAI_API_KEY:}}
       embedding-base-url: ${OPENAI_EMBEDDING_BASE_URL:${OPENAI_BASE_URL:https://api.openai.com/v1}}
       embedding-model: ${OPENAI_EMBEDDING_MODEL:text-embedding-3-small}
+    dashscope:
+      api-key: ${DASHSCOPE_API_KEY:}
+      base-url: ${DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+      model: ${DASHSCOPE_MODEL:qwen-plus}
+      embedding-model: ${DASHSCOPE_EMBEDDING_MODEL:text-embedding-v3}
     embedding-dimensions: ${KG_EMBEDDING_DIMENSIONS:1024}
     timeout-seconds: ${KG_LLM_TIMEOUT_SECONDS:120}
   samples:

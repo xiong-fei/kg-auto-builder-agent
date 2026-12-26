@@ -28,17 +28,23 @@ const providerPresets: Record<
   string,
   { label: string; baseUrl: string; model: string; embeddingModel: string }
 > = {
+  deepseek: {
+    label: 'DeepSeek 分组（本地中转 / 官方推荐）',
+    baseUrl: 'http://127.0.0.1:3425/v1',
+    model: 'auto/deepseek-v4.1-flash',
+    embeddingModel: 'local-1024d'
+  },
+  openai: {
+    label: 'OpenAI 兼容（SiliconFlow / OpenAI / vLLM）',
+    baseUrl: 'https://api.deepseek.com/v1',
+    model: 'deepseek-chat',
+    embeddingModel: 'text-embedding-3-small'
+  },
   dashscope: {
     label: '阿里云 DashScope（通义千问）',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     model: 'qwen-plus',
     embeddingModel: 'text-embedding-v3'
-  },
-  openai: {
-    label: 'OpenAI 兼容（DeepSeek / SiliconFlow / vLLM）',
-    baseUrl: 'https://api.deepseek.com/v1',
-    model: 'deepseek-chat',
-    embeddingModel: 'text-embedding-3-small'
   }
 }
 
