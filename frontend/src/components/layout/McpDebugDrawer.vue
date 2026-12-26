@@ -53,6 +53,10 @@ function buildSampleArgs(tool: McpToolDef): Record<string, unknown> {
   switch (tool.name) {
     case 'kg_list_projects':
       return {}
+    case 'kg_get_schema':
+      return { projectId: pid }
+    case 'kg_search_subgraph':
+      return { projectId: pid, keyword: 'PCS-A1', maxHops: 2 }
     case 'kg_graph_overview':
       return { projectId: pid, limit: 50 }
     case 'kg_graph_expand':
@@ -64,7 +68,7 @@ function buildSampleArgs(tool: McpToolDef): Record<string, unknown> {
         projectId: pid,
         question: 'PCS-A1 发生直流侧过压脱网会影响哪些站点、启动什么预案、由谁主导处置？',
         topK: 5,
-        maxHops: 2
+        maxHops: 3
       }
     default: {
       const schema = (tool.inputSchema || tool.parameters) as

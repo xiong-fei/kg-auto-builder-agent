@@ -19,6 +19,8 @@ public class KgSchemaDto {
         private String primaryKey = "name";
         private String description = "";
         private boolean inferredByCommonsense = false;
+        private boolean grounded = true;
+        private boolean userConfirmed = false;
         private String evidenceNote = "";
         private List<PropertyDef> properties = new ArrayList<>();
 
@@ -42,6 +44,10 @@ public class KgSchemaDto {
         public void setDescription(String description) { this.description = description; }
         public boolean isInferredByCommonsense() { return inferredByCommonsense; }
         public void setInferredByCommonsense(boolean inferredByCommonsense) { this.inferredByCommonsense = inferredByCommonsense; }
+        public boolean isGrounded() { return grounded; }
+        public void setGrounded(boolean grounded) { this.grounded = grounded; }
+        public boolean isUserConfirmed() { return userConfirmed; }
+        public void setUserConfirmed(boolean userConfirmed) { this.userConfirmed = userConfirmed; }
         public String getEvidenceNote() { return evidenceNote; }
         public void setEvidenceNote(String evidenceNote) { this.evidenceNote = evidenceNote; }
         public List<PropertyDef> getProperties() { return properties; }
@@ -82,6 +88,8 @@ public class KgSchemaDto {
         private String sourceLabel;
         private String targetLabel;
         private String description = "";
+        private boolean grounded = true;
+        private boolean userConfirmed = false;
         private List<PropertyDef> properties = new ArrayList<>();
 
         public RelationTypeDef() {}
@@ -104,6 +112,10 @@ public class KgSchemaDto {
         public void setTargetLabel(String targetLabel) { this.targetLabel = targetLabel; }
         public String getDescription() { return description; }
         public void setDescription(String description) { this.description = description; }
+        public boolean isGrounded() { return grounded; }
+        public void setGrounded(boolean grounded) { this.grounded = grounded; }
+        public boolean isUserConfirmed() { return userConfirmed; }
+        public void setUserConfirmed(boolean userConfirmed) { this.userConfirmed = userConfirmed; }
         public List<PropertyDef> getProperties() { return properties; }
         public void setProperties(List<PropertyDef> properties) { this.properties = properties != null ? properties : new ArrayList<>(); }
     }

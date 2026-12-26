@@ -11,15 +11,19 @@ public final class GraphDataDto {
 
     public static class GraphNode {
         private String id;
+        private Long recordId;
         private String entityKey;
         private String label;
         private String primaryKey;
         private String displayName;
         private String reviewState;
+        private String conflictType;
         private Map<String, Object> properties = new LinkedHashMap<>();
 
         public String getId() { return id; }
         public void setId(String id) { this.id = id; }
+        public Long getRecordId() { return recordId; }
+        public void setRecordId(Long recordId) { this.recordId = recordId; }
         public String getEntityKey() { return entityKey; }
         public void setEntityKey(String entityKey) { this.entityKey = entityKey; }
         public String getLabel() { return label; }
@@ -30,12 +34,15 @@ public final class GraphDataDto {
         public void setDisplayName(String displayName) { this.displayName = displayName; }
         public String getReviewState() { return reviewState; }
         public void setReviewState(String reviewState) { this.reviewState = reviewState; }
+        public String getConflictType() { return conflictType; }
+        public void setConflictType(String conflictType) { this.conflictType = conflictType; }
         public Map<String, Object> getProperties() { return properties; }
         public void setProperties(Map<String, Object> properties) { this.properties = properties != null ? properties : new LinkedHashMap<>(); }
     }
 
     public static class GraphEdge {
         private String id;
+        private Long recordId;
         private String edgeKey;
         private String type;
         private String source;
@@ -45,10 +52,13 @@ public final class GraphDataDto {
         private String targetLabel;
         private String targetPrimaryKey;
         private String reviewState;
+        private String conflictType;
         private Map<String, Object> properties = new LinkedHashMap<>();
 
         public String getId() { return id; }
         public void setId(String id) { this.id = id; }
+        public Long getRecordId() { return recordId; }
+        public void setRecordId(Long recordId) { this.recordId = recordId; }
         public String getEdgeKey() { return edgeKey; }
         public void setEdgeKey(String edgeKey) { this.edgeKey = edgeKey; }
         public String getType() { return type; }
@@ -67,6 +77,8 @@ public final class GraphDataDto {
         public void setTargetPrimaryKey(String targetPrimaryKey) { this.targetPrimaryKey = targetPrimaryKey; }
         public String getReviewState() { return reviewState; }
         public void setReviewState(String reviewState) { this.reviewState = reviewState; }
+        public String getConflictType() { return conflictType; }
+        public void setConflictType(String conflictType) { this.conflictType = conflictType; }
         public Map<String, Object> getProperties() { return properties; }
         public void setProperties(Map<String, Object> properties) { this.properties = properties != null ? properties : new LinkedHashMap<>(); }
     }

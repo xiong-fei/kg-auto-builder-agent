@@ -58,14 +58,14 @@ const allSnippets = computed(() => {
 })
 
 function syncFormFromRecord(rec: ExtractionRecordVO) {
-  const entries = Object.entries(rec.properties || {})
+  const entries = Object.entries(rec.properties || {}).filter(([k]) => !k.startsWith('_'))
   editableRows.value = entries.map(([k, v]) => ({
     key: k,
     rawValue: rec.rawValues?.[k] !== undefined ? String(rec.rawValues[k]) : String(v ?? ''),
     value: v === null || v === undefined ? '' : String(v)
   }))
   reviewReason.value = rec.qualityReviewReason || ''
-  importAction.value = rec.importAction || 'UPDATE'
+  importAction.value = rec.importAction === 'INSERT' ? 'CREATE' : rec.importAction || 'UPDATE'
 }
 
 async function fetchEvidence(rec: ExtractionRecordVO) {

@@ -104,7 +104,7 @@ export const useGraphStore = defineStore('graph', () => {
       const res = await graphApi.askQa(projectId, {
         question: trimmed,
         topK: 5,
-        maxHops: 2
+        maxHops: 3
       })
       item.response = res
       item.loading = false

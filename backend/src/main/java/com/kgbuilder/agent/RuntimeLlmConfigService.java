@@ -78,12 +78,17 @@ public class RuntimeLlmConfigService {
     public Map<String, Object> getPublicConfig() {
         lock.readLock().lock();
         try {
+            String effective = resolveEffectiveModeLocked();
+            boolean validKey = isValidKey(apiKey);
             Map<String, Object> map = new LinkedHashMap<>();
+            map.put("mode", configuredMode);
             map.put("configuredMode", configuredMode);
-            map.put("effectiveMode", resolveEffectiveModeLocked());
-            map.put("provider", "mock".equals(resolveEffectiveModeLocked()) ? "mock" : provider);
+            map.put("effectiveMode", effective);
+            map.put("provider", "mock".equals(effective) ? provider : provider);
+            map.put("activeProvider", "mock".equals(effective) ? "mock" : provider);
             map.put("configuredProvider", provider);
-            map.put("hasApiKey", isValidKey(apiKey));
+            map.put("hasApiKey", validKey);
+            map.put("apiKeyConfigured", validKey);
             map.put("apiKeyMasked", maskKey(apiKey));
             map.put("baseUrl", baseUrl);
             map.put("model", model);
@@ -186,7 +191,7 @@ public class RuntimeLlmConfigService {
             GenerateOptions options = GenerateOptions.builder()
                     .temperature(temperature)
                     .build();
-            if ("dashscope".equals(provider)) {
+            if ("dashscope".equals(provider) && (baseUrl == null || !baseUrl.contains("compatible-mode"))) {
                 return Optional.of(
                         DashScopeChatModel.builder()
                                 .apiKey(apiKey)

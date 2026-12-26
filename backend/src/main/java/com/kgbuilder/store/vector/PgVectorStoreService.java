@@ -171,6 +171,7 @@ public class PgVectorStoreService {
                 );
             }
             metrics.put("status", "UP");
+            metrics.put("connected", true);
             metrics.put("pgvectorEnabled", Boolean.TRUE.equals(ext));
             metrics.put("documentCount", docCount != null ? docCount : 0);
             metrics.put("chunkCount", chunkCount != null ? chunkCount : 0);
@@ -179,6 +180,9 @@ public class PgVectorStoreService {
             metrics.put("hnswIndexName", hnswIndex != null ? hnswIndex : "");
         } catch (Exception ex) {
             metrics.put("status", "DOWN");
+            metrics.put("connected", false);
+            metrics.put("documentCount", 0);
+            metrics.put("chunkCount", 0);
             metrics.put("error", ex.getMessage());
         }
         return metrics;

@@ -23,15 +23,15 @@ public class McpController {
     }
 
     @GetMapping("/tools")
-    public ApiResponse<Map<String, Object>> listTools() {
-        List<Map<String, Object>> tools = mcpToolService.listTools();
-        return ApiResponse.ok(Map.of("protocol", "MCP-1.0", "tools", tools));
+    public ApiResponse<List<Map<String, Object>>> listTools() {
+        return ApiResponse.ok(mcpToolService.listTools());
     }
 
     @SuppressWarnings("unchecked")
     @PostMapping("/call")
     public ApiResponse<Map<String, Object>> callTool(@RequestBody Map<String, Object> req) {
-        String name = req.get("name") == null ? "" : String.valueOf(req.get("name")).trim();
+        Object rawName = req.get("name") != null ? req.get("name") : req.get("toolName");
+        String name = rawName == null ? "" : String.valueOf(rawName).trim();
         if (name.isBlank()) {
             throw BizException.badRequest("MCP 调用缺少工具名 name");
         }

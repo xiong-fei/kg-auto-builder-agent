@@ -231,8 +231,8 @@ public class QualityValidationService {
             if (et.getPrimaryKey() == null || et.getPrimaryKey().isBlank()) {
                 errors.add(issue("MISSING_PRIMARY_KEY", "ERROR", et.getLabel(), "实体类型 " + et.getLabel() + " 缺少主键字段定义"));
             }
-            if (et.isInferredByCommonsense()) {
-                warnings.add(issue("NO_SOURCE_EVIDENCE", "WARNING", et.getLabel(),
+            if ((et.isInferredByCommonsense() || !et.isGrounded()) && !et.isUserConfirmed()) {
+                warnings.add(issue("NO_SOURCE_EVIDENCE", "WARNING", "ENTITY", et.getLabel(),
                         "实体类型 " + et.getLabel() + "（" + et.getDisplayName() + "）由模型领域常识补全、缺少直接原文依据，建议审阅确认"));
             }
         }
@@ -245,16 +245,16 @@ public class QualityValidationService {
                     continue;
                 }
                 if (rt.getSourceLabel() != null && !rt.getSourceLabel().isBlank() && !labels.contains(rt.getSourceLabel())) {
-                    errors.add(issue("UNKNOWN_SOURCE_LABEL", "ERROR", rt.getType(),
+                    errors.add(issue("UNKNOWN_SOURCE_LABEL", "ERROR", "RELATION", rt.getType(),
                             "关系 " + rt.getType() + " 的起点实体类型未定义：" + rt.getSourceLabel()));
                 }
                 if (rt.getTargetLabel() != null && !rt.getTargetLabel().isBlank() && !labels.contains(rt.getTargetLabel())) {
-                    errors.add(issue("UNKNOWN_TARGET_LABEL", "ERROR", rt.getType(),
+                    errors.add(issue("UNKNOWN_TARGET_LABEL", "ERROR", "RELATION", rt.getType(),
                             "关系 " + rt.getType() + " 的终点实体类型未定义：" + rt.getTargetLabel()));
                 }
                 String rk = rt.getSourceLabel() + "|" + rt.getType() + "|" + rt.getTargetLabel();
                 if (!relKeys.add(rk)) {
-                    warnings.add(issue("DUPLICATE_RELATION_DEF", "WARNING", rt.getType(), "存在重复关系定义：" + rk));
+                    warnings.add(issue("DUPLICATE_RELATION_DEF", "WARNING", "RELATION", rt.getType(), "存在重复关系定义：" + rk));
                 }
             }
         }
@@ -288,10 +288,21 @@ public class QualityValidationService {
     }
 
     private Map<String, Object> issue(String code, String severity, String target, String message) {
+        return issue(code, severity, "ENTITY", target, message);
+    }
+
+    private Map<String, Object> issue(String code, String severity, String targetType, String target, String message) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("code", code);
         m.put("severity", severity);
+        m.put("targetType", targetType);
+        m.put("targetKey", target);
         m.put("target", target);
+        if ("RELATION".equals(targetType)) {
+            m.put("relationType", target);
+        } else {
+            m.put("label", target);
+        }
         m.put("message", message);
         return m;
     }

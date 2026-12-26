@@ -18,7 +18,7 @@ export type WorkflowStatus =
 
 export type RecordKind = 'ENTITY' | 'RELATIONSHIP'
 
-export type ImportAction = 'CREATE' | 'UPDATE' | 'SKIP' | 'MERGE'
+export type ImportAction = 'INSERT' | 'CREATE' | 'UPDATE' | 'SKIP' | 'MERGE'
 
 export type ApplySchemaMode = 'MERGE' | 'REPLACE'
 

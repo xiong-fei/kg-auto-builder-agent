@@ -430,13 +430,19 @@ public class Neo4jBoltGraphStore implements GraphStore {
             }
             long constraintCount = session.run("SHOW CONSTRAINTS YIELD name RETURN count(name) AS c").single().get("c").asLong(0);
             long indexCount = session.run("SHOW INDEXES YIELD name RETURN count(name) AS c").single().get("c").asLong(0);
-            metrics.put("status", ok == 1 ? "UP" : "DOWN");
+            boolean isUp = ok == 1;
+            metrics.put("status", isUp ? "UP" : "DOWN");
+            metrics.put("connected", isUp);
             metrics.put("nodeCount", nodeCount);
             metrics.put("edgeCount", edgeCount);
             metrics.put("constraintCount", constraintCount);
             metrics.put("indexCount", indexCount);
         } catch (Exception ex) {
             metrics.put("status", "DOWN");
+            metrics.put("connected", false);
+            metrics.put("nodeCount", 0);
+            metrics.put("edgeCount", 0);
+            metrics.put("constraintCount", 0);
             metrics.put("error", ex.getMessage());
         }
         return metrics;

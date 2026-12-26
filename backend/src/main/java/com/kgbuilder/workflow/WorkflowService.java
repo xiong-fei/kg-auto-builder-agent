@@ -382,6 +382,7 @@ public class WorkflowService {
             run.setCheckpointJson(JsonUtils.toJson(Map.of(
                     "checkpoint", "DATA_REVIEW",
                     "fromSnapshot", extResult.fromSnapshot(),
+                    "snapshotReuseCount", extResult.fromSnapshot() ? docs.size() : 0,
                     "blockingCount", summary.blockingCount(),
                     "warningCount", summary.warningCount(),
                     "summaryByState", summary.summaryByState()
@@ -458,11 +459,13 @@ public class WorkflowService {
                 String ek = Neo4jBoltGraphStore.buildEntityKey(r.getLabel(), r.getPrimaryKey());
                 GraphDataDto.GraphNode n = new GraphDataDto.GraphNode();
                 n.setId(ek);
+                n.setRecordId(r.getId());
                 n.setEntityKey(ek);
                 n.setLabel(r.getLabel());
                 n.setPrimaryKey(r.getPrimaryKey());
                 n.setDisplayName(r.getPrimaryKey());
                 n.setReviewState(r.getReviewState());
+                n.setConflictType(r.getConflictType());
                 n.setProperties(JsonUtils.fromJson(r.getPropertiesJson(), MAP_TYPE, new LinkedHashMap<>()));
                 nodes.put(ek, n);
             }
@@ -481,6 +484,7 @@ public class WorkflowService {
                 GraphDataDto.GraphEdge e = new GraphDataDto.GraphEdge();
                 String edgeKey = Neo4jBoltGraphStore.buildEdgeKey(srcKey, r.getLabel(), tgtKey);
                 e.setId(edgeKey);
+                e.setRecordId(r.getId());
                 e.setEdgeKey(edgeKey);
                 e.setType(r.getLabel());
                 e.setSource(srcKey);
@@ -490,6 +494,7 @@ public class WorkflowService {
                 e.setTargetLabel(r.getTargetLabel());
                 e.setTargetPrimaryKey(r.getTargetPrimaryKey());
                 e.setReviewState(r.getReviewState());
+                e.setConflictType(r.getConflictType());
                 e.setProperties(JsonUtils.fromJson(r.getPropertiesJson(), MAP_TYPE, new LinkedHashMap<>()));
                 edges.add(e);
             }
@@ -590,6 +595,8 @@ public class WorkflowService {
         }
         if (req.containsKey("importAction") && req.get("importAction") != null) {
             String act = str(req.get("importAction")).toUpperCase(Locale.ROOT);
+            if ("CREATE".equals(act)) act = "INSERT";
+            if ("MERGE".equals(act)) act = "UPDATE";
             if (List.of("INSERT", "UPDATE", "SKIP").contains(act)) {
                 rec.setImportAction(act);
             }
@@ -1010,6 +1017,14 @@ public class WorkflowService {
         m.put("schemaApplyMode", run.getSchemaApplyMode());
         m.put("previewVersion", run.getPreviewVersion());
         m.put("validatedPreviewVersion", run.getValidatedPreviewVersion());
+        Map<String, Object> cp = JsonUtils.fromJson(run.getCheckpointJson(), MAP_TYPE, Map.of());
+        boolean snapReused = Boolean.TRUE.equals(cp.get("fromSnapshot"));
+        m.put("snapshotReused", snapReused);
+        if (snapReused) {
+            Object cnt = cp.getOrDefault("snapshotReuseCount", 0);
+            m.put("snapshotReuseCount", cnt);
+            m.put("snapshotMessage", "命中 SHA-256 指纹快照缓存，复用 " + cnt + " 份文档历史抽取结果，0 Token 消耗秒级返回！");
+        }
         m.put("errorMessage", run.getErrorMessage());
         m.put("createdAt", run.getCreatedAt());
         m.put("updatedAt", run.getUpdatedAt());

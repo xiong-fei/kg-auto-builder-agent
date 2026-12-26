@@ -254,6 +254,8 @@ public class SchemaDiscoveryAgent {
                         new KgSchemaDto.PropertyDef("annualQuotaTon", "STRING", false, "年度碳配额（吨 CO2e）")
                 ));
         commonsenseEntity.setInferredByCommonsense(true);
+        commonsenseEntity.setGrounded(false);
+        commonsenseEntity.setUserConfirmed(false);
         commonsenseEntity.setEvidenceNote("模型基于“零碳产业园”关键词做的领域常识补全，未在原文中发现直接描述，请人工在断点 1 决定保留或移除。");
         schema.getEntityTypes().add(commonsenseEntity);
 
@@ -286,6 +288,8 @@ public class SchemaDiscoveryAgent {
                 "Stakeholder", "相关方（常识补全）", "name", "模型常识推断的业务相关方角色",
                 List.of(new KgSchemaDto.PropertyDef("name", "STRING", true, "角色名")));
         inferred.setInferredByCommonsense(true);
+        inferred.setGrounded(false);
+        inferred.setUserConfirmed(false);
         inferred.setEvidenceNote("模型根据文档结构常识补全，建议人工审阅确认");
         schema.getEntityTypes().add(inferred);
 
@@ -301,10 +305,13 @@ public class SchemaDiscoveryAgent {
                 .reduce("", (a, b) -> a + "\n" + b);
 
         for (KgSchemaDto.EntityTypeDef et : schema.getEntityTypes()) {
-            if (et.isInferredByCommonsense()) {
+            if ((et.isInferredByCommonsense() || !et.isGrounded()) && !et.isUserConfirmed()) {
                 Map<String, Object> w = new LinkedHashMap<>();
                 w.put("code", "NO_SOURCE_EVIDENCE");
                 w.put("severity", "WARNING");
+                w.put("targetType", "ENTITY");
+                w.put("targetKey", et.getLabel());
+                w.put("label", et.getLabel());
                 w.put("target", et.getLabel());
                 w.put("message", et.getEvidenceNote() != null && !et.getEvidenceNote().isBlank()
                         ? et.getEvidenceNote()
@@ -314,7 +321,10 @@ public class SchemaDiscoveryAgent {
                     && !allText.contains(et.getDisplayName().substring(0, Math.min(2, et.getDisplayName().length())))) {
                 Map<String, Object> w = new LinkedHashMap<>();
                 w.put("code", "WEAK_SOURCE_EVIDENCE");
-                w.put("severity", "INFO");
+                w.put("severity", "WARNING");
+                w.put("targetType", "ENTITY");
+                w.put("targetKey", et.getLabel());
+                w.put("label", et.getLabel());
                 w.put("target", et.getLabel());
                 w.put("message", "实体类型 " + et.getLabel() + " 名称与原文措辞略有差异，请核对归类是否准确。");
                 warnings.add(w);
