@@ -1,0 +1,65 @@
+server:
+  port: ${SERVER_PORT:8090}
+  servlet:
+    encoding:
+      charset: UTF-8
+      force: true
+
+spring:
+  application:
+    name: kg-auto-builder-backend
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 50MB
+  datasource:
+    driver-class-name: org.postgresql.Driver
+    url: jdbc:postgresql://${PG_HOST:127.0.0.1}:${PG_PORT:5432}/${PG_DB:kg_builder}
+    username: ${PG_USER:kguser}
+    password: ${PG_PASSWORD:kgpass123}
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 10000
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+    db-config:
+      id-type: auto
+
+kg:
+  neo4j:
+    uri: ${NEO4J_URI:bolt://127.0.0.1:7687}
+    username: ${NEO4J_USER:neo4j}
+    password: ${NEO4J_PASSWORD:kgbuilder123}
+    database: ${NEO4J_DATABASE:neo4j}
+  llm:
+    # auto: 优先使用已配置的 DashScope / OpenAI 兼容 API Key；均未配置时降级到本地确定性规则引擎
+    # dashscope: 强制使用 DashScopeChatModel
+    # openai: 强制使用 OpenAIChatModel（支持 DeepSeek / SiliconFlow / OneAPI / vLLM 等 OpenAI 兼容接口）
+    # mock: 强制使用本地确定性规则兜底，不发起外部 LLM 请求
+    mode: ${KG_LLM_MODE:auto}
+    dashscope:
+      api-key: ${DASHSCOPE_API_KEY:}
+      base-url: ${DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com}
+      model: ${DASHSCOPE_MODEL:qwen-plus}
+      embedding-model: ${DASHSCOPE_EMBEDDING_MODEL:text-embedding-v3}
+    openai:
+      api-key: ${OPENAI_API_KEY:}
+      base-url: ${OPENAI_BASE_URL:https://api.deepseek.com}
+      model: ${OPENAI_MODEL:deepseek-chat}
+      embedding-api-key: ${OPENAI_EMBEDDING_API_KEY:${OPENAI_API_KEY:}}
+      embedding-base-url: ${OPENAI_EMBEDDING_BASE_URL:${OPENAI_BASE_URL:https://api.openai.com/v1}}
+      embedding-model: ${OPENAI_EMBEDDING_MODEL:text-embedding-3-small}
+    embedding-dimensions: ${KG_EMBEDDING_DIMENSIONS:1024}
+    timeout-seconds: ${KG_LLM_TIMEOUT_SECONDS:120}
+  samples:
+    dir: ${KG_SAMPLES_DIR:../samples}
+
+logging:
+  level:
+    com.kgbuilder: INFO
+    io.agentscope: INFO

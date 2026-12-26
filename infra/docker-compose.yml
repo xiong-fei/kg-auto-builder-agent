@@ -1,0 +1,49 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: kg-builder-postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: kg_builder
+      POSTGRES_USER: kguser
+      POSTGRES_PASSWORD: kgpass123
+      TZ: Asia/Shanghai
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - kg_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kguser -d kg_builder"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  neo4j:
+    image: neo4j:5.26-community
+    container_name: kg-builder-neo4j
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    environment:
+      NEO4J_AUTH: neo4j/kgbuilder123
+      NEO4J_server_memory_heap_initial__size: 512m
+      NEO4J_server_memory_heap_max__size: 1G
+      NEO4J_server_memory_pagecache_size: 256m
+      TZ: Asia/Shanghai
+    volumes:
+      - kg_neo4j_data:/data
+      - kg_neo4j_logs:/logs
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -u neo4j -p kgbuilder123 'RETURN 1' >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 15
+      start_period: 25s
+    restart: unless-stopped
+
+volumes:
+  kg_pg_data:
+  kg_neo4j_data:
+  kg_neo4j_logs:
