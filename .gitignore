@@ -7,6 +7,9 @@ dist/
 backend/.env
 backend/.env.*
 !backend/.env.example
+infra/.env
+infra/.env.*
+!infra/.env.example
 .idea/
 *.log
 
