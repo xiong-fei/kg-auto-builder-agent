@@ -30,7 +30,7 @@ public class RuntimeLlmConfigService {
 
     private static final Logger log = LoggerFactory.getLogger(RuntimeLlmConfigService.class);
     public static final String DASHSCOPE_COMPAT_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1";
-    private static final Pattern SECRET_PATTERN = Pattern.compile("(?:sk|magp)[A-Za-z0-9_\\-]{4,}");
+    private static final Pattern SECRET_PATTERN = Pattern.compile("(?:sk-|Bearer\\s+)[A-Za-z0-9_\\-\\.]{6,}");
 
     private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
     private final int embeddingDimensions;
@@ -281,7 +281,7 @@ public class RuntimeLlmConfigService {
                     .modelName(model)
                     .stream(false)
                     .generateOptions(options);
-            // 若 baseUrl 已包含 /v1（如 http://127.0.0.1:3425/v1），确保 endpointPath 不重复拼接 /v1/v1
+            // 若 baseUrl 已包含 /v1（如 https://api.deepseek.com/v1），确保 endpointPath 不重复拼接 /v1/v1
             if (effectiveBaseUrl.endsWith("/v1")) {
                 builder.endpointPath("/chat/completions");
             }
@@ -358,7 +358,7 @@ public class RuntimeLlmConfigService {
             return true;
         }
         String url = (StringUtils.hasText(embeddingBaseUrl) ? embeddingBaseUrl : baseUrl).toLowerCase();
-        return url.contains("api.deepseek.com") || url.contains("127.0.0.1:3425") || url.contains("localhost:3425");
+        return url.contains("api.deepseek.com");
     }
 
     public static String normalizeDashScopeCompatUrl(String url) {

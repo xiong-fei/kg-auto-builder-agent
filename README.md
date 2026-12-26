@@ -79,12 +79,12 @@ stateDiagram-v2
 ### 前置依赖
 - **JDK 17+** & **Maven 3.9+**
 - **Node.js 20+** & **pnpm**
-- **Docker Compose**（Windows 本机通过 WSL2 Ubuntu 内 Docker 运行）
+- **Docker Compose**（Linux / macOS / Windows Docker Desktop 或 WSL2 Ubuntu）
 
 ### 1. 启动 PostgreSQL 16 (`pgvector`) 与 Neo4j 5.26 真库容器
-```powershell
-# Windows + WSL2 Ubuntu
-wsl.exe -d Ubuntu -- docker compose -f /mnt/f/WorkSpace/Project/kg-auto-builder-agent/infra/docker-compose.yml up -d --wait
+```bash
+# 在仓库根目录执行（Windows WSL2 用户可在 WSL 终端进入仓库目录后执行相同命令）
+docker compose -f infra/docker-compose.yml up -d --wait
 ```
 - PostgreSQL：`127.0.0.1:5432`（DB=`kg_builder`，用户=`kguser`，密码=`kgpass123`）
 - Neo4j Browser：[http://localhost:7474](http://localhost:7474) / Bolt：`bolt://127.0.0.1:7687`（用户=`neo4j`，密码=`kgbuilder123`）
@@ -97,8 +97,8 @@ Copy-Item backend\.env.example backend\.env
 ```
 
 ### 3. 启动后端（端口 `8090`）
-```powershell
-mvn -f backend/pom.xml spring-boot:run
+```bash
+cd backend && mvn spring-boot:run
 ```
 健康检查：`curl http://127.0.0.1:8090/api/health`
 
@@ -113,8 +113,8 @@ pnpm dev
 ### 5. 一键停止与释放端口
 - 前后端开发终端分别按 `Ctrl + C` 即可释放 `5173` 与 `8090` 端口。
 - 停止数据库容器（保留数据卷）：
-  ```powershell
-  wsl.exe -d Ubuntu -- docker compose -f /mnt/f/WorkSpace/Project/kg-auto-builder-agent/infra/docker-compose.yml down
+  ```bash
+  docker compose -f infra/docker-compose.yml down
   ```
 
 ---

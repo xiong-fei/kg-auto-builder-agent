@@ -54,12 +54,12 @@ flowchart TB
 
 ## 2. 双库基建与避坑指南
 
-### 2.1 WSL2 Docker 容器启动与连接信息
+### 2.1 Docker 容器启动与连接信息
 
-本机 Docker 运行在 **WSL2 Ubuntu** 内，容器配置位于 [docker-compose.yml](file:///F:/WorkSpace/Project/kg-auto-builder-agent/infra/docker-compose.yml)，初始化脚本位于 [init.sql](file:///F:/WorkSpace/Project/kg-auto-builder-agent/infra/init.sql)：
+数据库容器编排配置位于 [docker-compose.yml](../infra/docker-compose.yml)，初始化脚本位于 [init.sql](../infra/init.sql)：
 
 ```bash
-wsl.exe -d Ubuntu -- docker compose -f /mnt/f/WorkSpace/Project/kg-auto-builder-agent/infra/docker-compose.yml up -d
+docker compose -f infra/docker-compose.yml up -d
 ```
 
 - **PostgreSQL 16 + pgvector**：`jdbc:postgresql://127.0.0.1:5432/kg_builder`，用户 `kguser` / 密码 `kgpass123`
@@ -80,7 +80,7 @@ wsl.exe -d Ubuntu -- docker compose -f /mnt/f/WorkSpace/Project/kg-auto-builder-
 
 ### 3.1 实测可用 Maven 坐标
 
-已在 [pom.xml](file:///F:/WorkSpace/Project/kg-auto-builder-agent/backend/pom.xml) 验证下载、编译、单元测试 100% 通过：
+已在 [pom.xml](../backend/pom.xml) 验证下载、编译、单元测试 100% 通过：
 
 ```xml
 <dependency>
@@ -90,7 +90,7 @@ wsl.exe -d Ubuntu -- docker compose -f /mnt/f/WorkSpace/Project/kg-auto-builder-
 </dependency>
 ```
 
-> **重要避坑**：Maven Central 上的 `agentscope-spring-boot-starter:2.0.5` 可选依赖指向 `spring-boot-autoconfigure:4.0.1`；在 Spring Boot `3.3.10` 中直接使用 `io.agentscope:agentscope:2.0.5` + 自定义工厂类 [AgentScopeProbeConfig.java](file:///F:/WorkSpace/Project/kg-auto-builder-agent/backend/src/main/java/com/kgbuilder/agent/AgentScopeProbeConfig.java) 零冲突且完全可控。
+> **重要避坑**：Maven Central 上的 `agentscope-spring-boot-starter:2.0.5` 可选依赖指向 `spring-boot-autoconfigure:4.0.1`；在 Spring Boot `3.3.10` 中直接使用 `io.agentscope:agentscope:2.0.5` + 自定义工厂类 [AgentScopeProbeConfig.java](../backend/src/main/java/com/kgbuilder/agent/AgentScopeProbeConfig.java) 零冲突且完全可控。
 
 ### 3.2 `javap` 实测核心类与精确签名
 
@@ -102,7 +102,7 @@ wsl.exe -d Ubuntu -- docker compose -f /mnt/f/WorkSpace/Project/kg-auto-builder-
 | **Embedding 模型** | `io.agentscope.core.embedding.EmbeddingModel`<br>`io.agentscope.core.embedding.dashscope.DashScopeTextEmbedding`<br>`io.agentscope.core.embedding.openai.OpenAITextEmbedding` | `DashScopeTextEmbedding.builder().apiKey(...).baseUrl(...).modelName("text-embedding-v3").dimensions(1024).build()`<br>`OpenAITextEmbedding.builder().apiKey(...).baseUrl(...).modelName("text-embedding-3-small").dimensions(1024).build()`<br>调用：`Mono<double[]> embed(TextBlock.builder().text(content).build())` |
 | **工具注册与注解** | `io.agentscope.core.tool.Toolkit`<br>`io.agentscope.core.tool.Tool`<br>`io.agentscope.core.tool.ToolParam` | `Toolkit tk = new Toolkit(); tk.registerTool(bean);`<br>`@Tool(name = "...", description = "...")`<br>`@ToolParam(name = "...", required = true, description = "...")` |
 | **消息与结构化输出** | `io.agentscope.core.message.Msg`<br>`io.agentscope.core.message.MsgRole`<br>`io.agentscope.core.message.TextBlock` | `Msg.builder().name("user").role(MsgRole.USER).content(TextBlock.builder().text("...").build()).build()`<br>取文本：`reply.getTextContent()`；取结构化 DTO：`reply.getStructuredData(MyDto.class)` |
-| **轨迹监控（新旧双方式）** | 新推荐：`io.agentscope.core.middleware.MiddlewareBase` + `ReActAgent.streamEvents(Msg)` (`ToolCallStartEvent`, `ToolResultEndEvent`, `AgentResultEvent`)<br>兼容：`io.agentscope.core.hook.Hook`（2.0.5 可用但已标 `@Deprecated`） | Stage 1 推送 SSE 轨迹建议优先使用 `agent.streamEvents(msg)` 或 `MiddlewareBase`，同时 [AgentScopeProbeConfig.java](file:///F:/WorkSpace/Project/kg-auto-builder-agent/backend/src/main/java/com/kgbuilder/agent/AgentScopeProbeConfig.java) 已验证 `Hook` 兼容可用。 |
+| **轨迹监控（新旧双方式）** | 新推荐：`io.agentscope.core.middleware.MiddlewareBase` + `ReActAgent.streamEvents(Msg)` (`ToolCallStartEvent`, `ToolResultEndEvent`, `AgentResultEvent`)<br>兼容：`io.agentscope.core.hook.Hook`（2.0.5 可用但已标 `@Deprecated`） | Stage 1 推送 SSE 轨迹建议优先使用 `agent.streamEvents(msg)` 或 `MiddlewareBase`，同时 [AgentScopeProbeConfig.java](../backend/src/main/java/com/kgbuilder/agent/AgentScopeProbeConfig.java) 已验证 `Hook` 兼容可用。 |
 
 ---
 
@@ -361,8 +361,8 @@ stateDiagram-v2
 ## 6. 演示样例与亮点验收剧本
 
 `samples/` 目录已内置两份完全脱敏的能源微电网演示文档：
-1. [01-星海微电网综合能源枢纽白皮书.md](file:///F:/WorkSpace/Project/kg-auto-builder-agent/samples/01-%E6%98%9F%E6%B5%B7%E5%BE%AE%E7%94%B5%E7%BD%91%E7%BB%BC%E5%90%88%E8%83%BD%E6%BA%90%E6%9E%A2%E7%BA%BD%E7%99%BD%E7%9A%AE%E4%B9%A6.md)
-2. [02-星海储能集群运维与故障处置规程.md](file:///F:/WorkSpace/Project/kg-auto-builder-agent/samples/02-%E6%98%9F%E6%B5%B7%E5%82%A8%E8%83%BD%E9%9B%86%E7%BE%A4%E8%BF%90%E7%BB%B4%E4%B8%8E%E6%95%85%E9%9A%9C%E5%A4%84%E7%BD%AE%E8%A7%84%E7%A8%8B.md)
+1. [01-星海微电网综合能源枢纽白皮书.md](../samples/01-%E6%98%9F%E6%B5%B7%E5%BE%AE%E7%94%B5%E7%BD%91%E7%BB%BC%E5%90%88%E8%83%BD%E6%BA%90%E6%9E%A2%E7%BA%BD%E7%99%BD%E7%9A%AE%E4%B9%A6.md)
+2. [02-星海储能集群运维与故障处置规程.md](../samples/02-%E6%98%9F%E6%B5%B7%E5%82%A8%E8%83%BD%E9%9B%86%E7%BE%A4%E8%BF%90%E7%BB%B4%E4%B8%8E%E6%95%85%E9%9A%9C%E5%A4%84%E7%BD%AE%E8%A7%84%E7%A8%8B.md)
 
 **推荐面试现场 3 分钟演示主线**：
 1. **一键导入样例** → 展示文档解析、页/行锚点切块与 `pgvector` 1024 维向量化。

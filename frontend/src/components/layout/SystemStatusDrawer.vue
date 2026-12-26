@@ -39,9 +39,9 @@ const providerPresets: Record<
   { label: string; baseUrl: string; model: string; embeddingModel: string }
 > = {
   deepseek: {
-    label: 'DeepSeek 分组（本地中转 / 推荐）',
-    baseUrl: 'http://127.0.0.1:3425/v1',
-    model: 'auto/deepseek-v4.1-flash',
+    label: 'DeepSeek（官方 / OpenAI 兼容）',
+    baseUrl: 'https://api.deepseek.com/v1',
+    model: 'deepseek-chat',
     embeddingModel: 'local-1024d'
   },
   openai: {

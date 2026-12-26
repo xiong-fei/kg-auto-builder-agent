@@ -251,8 +251,7 @@ public class DocumentService {
         List<Path> candidates = List.of(
                 Path.of(properties.getSamples().getDir()),
                 Path.of("samples"),
-                Path.of("../samples"),
-                Path.of("F:/WorkSpace/Project/kg-auto-builder-agent/samples")
+                Path.of("../samples")
         );
         for (Path p : candidates) {
             Path norm = p.toAbsolutePath().normalize();
