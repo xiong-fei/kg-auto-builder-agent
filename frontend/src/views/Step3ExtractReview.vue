@@ -269,6 +269,22 @@ async function handleStartExtract() {
   }
 }
 
+function computeLocalStats(list: ExtractionRecordVO[]): Record<string, number> {
+  const counts: Record<string, number> = {
+    ERROR: 0,
+    MISSING_ENDPOINT: 0,
+    CONFLICT: 0,
+    DERIVED: 0,
+    READY: 0,
+    SKIPPED: 0
+  }
+  for (const r of list) {
+    const st = r.reviewState || 'READY'
+    counts[st] = (counts[st] ?? 0) + 1
+  }
+  return counts
+}
+
 async function loadPreviewList() {
   if (!store.activeRunId) return
   loadingPreview.value = true
@@ -279,11 +295,10 @@ async function loadPreviewList() {
     })
     allRecords.value = res.items ?? []
     totalRecords.value = res.total ?? allRecords.value.length
-    if (res.stats) {
-      statsByState.value = res.stats
-    }
+    statsByState.value = res.stats ? { ...res.stats } : computeLocalStats(allRecords.value)
   } catch {
     allRecords.value = []
+    statsByState.value = computeLocalStats([])
   } finally {
     loadingPreview.value = false
   }
@@ -296,7 +311,7 @@ async function loadPreviewGraph() {
     graphNodes.value = res.nodes ?? []
     graphEdges.value = res.edges ?? []
     if (res.stateCounts) {
-      statsByState.value = res.stateCounts
+      statsByState.value = { ...res.stateCounts }
     }
   } catch {
     graphNodes.value = []
@@ -304,8 +319,11 @@ async function loadPreviewGraph() {
   }
 }
 
-async function loadPreviewAll() {
+async function loadPreviewAll(syncRun = false) {
   await Promise.all([loadPreviewList(), loadPreviewGraph()])
+  if (syncRun && store.activeRunId) {
+    await store.refreshRun(store.activeRunId, true).catch(() => undefined)
+  }
 }
 
 function openRecordDrawer(rec: ExtractionRecordVO) {
@@ -360,7 +378,7 @@ async function resolveConflictChoice(
       })
     }
     ElMessage.success(`已确认「${rec.primaryKey}」的${getPropertyDisplayName(field)}为 ${chosenValue}`)
-    await loadPreviewAll()
+    await loadPreviewAll(true)
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '保存裁决失败')
   } finally {
@@ -373,8 +391,8 @@ async function handleBatchAction(action: BatchActionType, labelText: string) {
   batchBusy.value = true
   try {
     const res = await workflowApi.batchPreviewAction(store.activeRunId, action)
-    if (res.stats) statsByState.value = res.stats
-    await loadPreviewAll()
+    if (res.stats) statsByState.value = { ...res.stats }
+    await loadPreviewAll(true)
     ElMessage.success(`${labelText}完成，共处理 ${res.affectedCount} 条`)
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : `${labelText}失败`)
@@ -405,8 +423,17 @@ async function handleQuickSkip(rec: ExtractionRecordVO) {
       qualityReviewed: true,
       qualityReviewReason: (cardReasons[rec.id] || '').trim() || '人工确认跳过不入图'
     })
+    // Optimistically update local state for instant tab badge & gate refresh
+    allRecords.value = allRecords.value.map((item) =>
+      item.id === rec.id ? { ...item, reviewState: 'SKIPPED', importAction: 'SKIP' } : item
+    )
+    statsByState.value = computeLocalStats(allRecords.value)
+    if (activeRecord.value?.id === rec.id) {
+      drawerOpen.value = false
+      activeRecord.value = null
+    }
     ElMessage.success(`已跳过「${recordTitle(rec)}」`)
-    await loadPreviewAll()
+    await loadPreviewAll(true)
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '跳过失败')
   } finally {
@@ -423,8 +450,16 @@ async function handleDeleteRecord(rec: ExtractionRecordVO) {
       cancelButtonText: '取消'
     })
     await workflowApi.deletePreviewRecord(store.activeRunId, rec.id)
+    // Optimistically prune local list & stats so badge and import gate unlock immediately
+    allRecords.value = allRecords.value.filter((item) => item.id !== rec.id)
+    totalRecords.value = Math.max(0, totalRecords.value - 1)
+    statsByState.value = computeLocalStats(allRecords.value)
+    if (activeRecord.value?.id === rec.id) {
+      drawerOpen.value = false
+      activeRecord.value = null
+    }
     ElMessage.success('已删除该条候选数据')
-    await loadPreviewAll()
+    await loadPreviewAll(true)
   } catch (err) {
     if (err !== 'cancel' && err !== 'close') {
       ElMessage.error(err instanceof Error ? err.message : '删除失败')
@@ -1075,7 +1110,7 @@ watch(
       :run-id="store.activeRunId"
       :record="activeRecord"
       :schema="store.activeSchema"
-      @updated="loadPreviewAll"
+      @updated="loadPreviewAll(true)"
       @complete-missing-endpoint="handleCompleteMissingSingle"
     />
 

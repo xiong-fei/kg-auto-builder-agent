@@ -58,11 +58,41 @@ function isCommonsensePending(item: EntityTypeDef | RelationTypeDef): boolean {
   return Boolean((item.inferredByCommonsense || item.grounded === false) && !item.userConfirmed)
 }
 
+function pruneIssuesForSchema() {
+  const entityLabels = new Set(draftSchema.value.entityTypes.map((e) => e.label))
+  const relTypes = new Set(draftSchema.value.relationTypes.map((r) => r.type))
+  const isAlive = (issue: SchemaIssue) => {
+    if (issue.targetType === 'GLOBAL') return true
+    if (issue.targetType === 'RELATION' || issue.relationType) {
+      const key = issue.relationType || issue.targetKey || ''
+      return !key || relTypes.has(key)
+    }
+    const key = issue.label || issue.targetKey || ''
+    return !key || entityLabels.has(key)
+  }
+  errors.value = errors.value.filter(isAlive)
+  warnings.value = warnings.value.filter(isAlive)
+}
+
+watch(
+  () => store.activeRunId,
+  () => {
+    dirty.value = false
+    selection.value = null
+    editorOpen.value = false
+    pendingCursor.value = 0
+    errors.value = []
+    warnings.value = [...(store.activeRun?.schemaWarnings ?? [])]
+    pruneIssuesForSchema()
+  }
+)
+
 watch(
   () => store.activeSchema,
   (incoming) => {
     if (incoming && !dirty.value) {
       draftSchema.value = cloneSchema(incoming)
+      pruneIssuesForSchema()
     }
   },
   { immediate: true, deep: true }
@@ -71,8 +101,9 @@ watch(
 watch(
   () => store.activeRun?.schemaWarnings,
   (list) => {
-    if (list && list.length > 0 && warnings.value.length === 0) {
-      warnings.value = [...list]
+    if (!dirty.value) {
+      warnings.value = [...(list ?? [])]
+      pruneIssuesForSchema()
     }
   },
   { immediate: true }
@@ -114,11 +145,14 @@ interface PendingItem {
 const pendingItems = computed<PendingItem[]>(() => {
   const list: PendingItem[] = []
   const seen = new Set<string>()
+  const entityLabels = new Set(draftSchema.value.entityTypes.map((e) => e.label))
+  const relTypes = new Set(draftSchema.value.relationTypes.map((r) => r.type))
 
   for (const e of errors.value) {
     const isRel = e.targetType === 'RELATION' || Boolean(e.relationType)
     const key = isRel ? e.relationType || e.targetKey || '' : e.label || e.targetKey || ''
     if (!key) continue
+    if (isRel ? !relTypes.has(key) : !entityLabels.has(key)) continue
     const k = `${isRel ? 'RELATION' : 'ENTITY'}:${key}`
     seen.add(k)
     list.push({
@@ -163,6 +197,7 @@ const pendingItems = computed<PendingItem[]>(() => {
     const isRel = w.targetType === 'RELATION' || Boolean(w.relationType)
     const key = isRel ? w.relationType || w.targetKey || '' : w.label || w.targetKey || ''
     if (!key) continue
+    if (isRel ? !relTypes.has(key) : !entityLabels.has(key)) continue
     const k = `${isRel ? 'RELATION' : 'ENTITY'}:${key}`
     if (!seen.has(k)) {
       seen.add(k)
@@ -212,19 +247,39 @@ function openSelection(sel: SchemaSelection | null) {
   editorOpen.value = Boolean(sel)
 }
 
+async function persistAndRevalidateDraft() {
+  if (autoSaveTimer !== null) {
+    window.clearTimeout(autoSaveTimer)
+    autoSaveTimer = null
+  }
+  pruneIssuesForSchema()
+  if (!store.activeRunId) {
+    dirty.value = false
+    return
+  }
+  try {
+    await workflowApi.saveSchemaDraft(store.activeRunId, draftSchema.value)
+    const res = await workflowApi.validateSchema(store.activeRunId)
+    errors.value = res.errors ?? []
+    warnings.value = res.warnings ?? []
+    pruneIssuesForSchema()
+    dirty.value = false
+    await store.refreshRun(store.activeRunId, true)
+  } catch {
+    // Keep local pruned state; next save/confirm will retry backend sync
+  }
+}
+
 function scheduleAutoSave() {
   dirty.value = true
+  pruneIssuesForSchema()
   if (!store.activeRunId) return
   if (autoSaveTimer !== null) window.clearTimeout(autoSaveTimer)
-  autoSaveTimer = window.setTimeout(async () => {
-    if (!dirty.value || !store.activeRunId) return
-    try {
-      await workflowApi.saveSchemaDraft(store.activeRunId, draftSchema.value)
-      dirty.value = false
-    } catch {
-      // will save on next edit or approve
+  autoSaveTimer = window.setTimeout(() => {
+    if (dirty.value && store.activeRunId) {
+      void persistAndRevalidateDraft()
     }
-  }, 1200)
+  }, 1000)
 }
 
 onBeforeUnmount(() => {
@@ -268,25 +323,35 @@ function addRelation() {
   scheduleAutoSave()
 }
 
-function deleteSelectedEntity() {
+async function deleteSelectedEntity() {
   if (!selectedEntity.value) return
   const lbl = selectedEntity.value.label
+  const cnName = getEntityDisplayName(lbl, draftSchema.value)
   draftSchema.value.entityTypes = draftSchema.value.entityTypes.filter((e) => e.label !== lbl)
   draftSchema.value.relationTypes = draftSchema.value.relationTypes.filter(
     (r) => r.sourceLabel !== lbl && r.targetLabel !== lbl
   )
   selection.value = null
   editorOpen.value = false
-  scheduleAutoSave()
+  pendingCursor.value = 0
+  dirty.value = true
+  pruneIssuesForSchema()
+  await persistAndRevalidateDraft()
+  ElMessage.success(`已移除概念「${cnName}」`)
 }
 
-function deleteSelectedRelation() {
+async function deleteSelectedRelation() {
   if (!selectedRelation.value) return
   const relType = selectedRelation.value.type
+  const cnName = getRelationDisplayName(relType, draftSchema.value)
   draftSchema.value.relationTypes = draftSchema.value.relationTypes.filter((r) => r.type !== relType)
   selection.value = null
   editorOpen.value = false
-  scheduleAutoSave()
+  pendingCursor.value = 0
+  dirty.value = true
+  pruneIssuesForSchema()
+  await persistAndRevalidateDraft()
+  ElMessage.success(`已移除关系「${cnName}」`)
 }
 
 async function confirmKeepCommonsense() {
@@ -305,18 +370,8 @@ async function confirmKeepCommonsense() {
     selectedRelation.value.inferredByCommonsense = false
   }
   dirty.value = true
-  if (store.activeRunId) {
-    try {
-      await workflowApi.saveSchemaDraft(store.activeRunId, draftSchema.value)
-      dirty.value = false
-      const res = await workflowApi.validateSchema(store.activeRunId)
-      errors.value = res.errors ?? []
-      warnings.value = res.warnings ?? []
-      await store.refreshRun(store.activeRunId, true)
-    } catch {
-      // ignore
-    }
-  }
+  pendingCursor.value = 0
+  await persistAndRevalidateDraft()
   ElMessage.success('已确认保留这项概念')
 }
 
