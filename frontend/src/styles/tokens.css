@@ -1,0 +1,151 @@
+:root {
+  /* Light Tech Theme Tokens */
+  --kg-primary: #2563EB;
+  --kg-primary-hover: #1D4ED8;
+  --kg-primary-soft: #EFF6FF;
+  --kg-ai-accent: #7C3AED;
+  --kg-ai-soft: #F5F3FF;
+
+  --kg-bg-page: #F4F6FA;
+  --kg-bg-card: #FFFFFF;
+  --kg-bg-subtle: #F8FAFC;
+  --kg-bg-canvas: #F8FAFC;
+  --kg-dot-color: #E2E8F0;
+
+  --kg-border: #E2E8F0;
+  --kg-border-strong: #CBD5E1;
+
+  --kg-text-primary: #0F172A;
+  --kg-text-secondary: #475569;
+  --kg-text-muted: #64748B;
+
+  /* 6-State Review Palette */
+  --state-ready-fg: #2563EB;
+  --state-ready-bg: #EFF6FF;
+  --state-derived-fg: #7C3AED;
+  --state-derived-bg: #F5F3FF;
+  --state-conflict-fg: #D97706;
+  --state-conflict-bg: #FFFBEB;
+  --state-error-fg: #DC2626;
+  --state-error-bg: #FEF2F2;
+  --state-missing-fg: #991B1B;
+  --state-missing-bg: #FEF2F2;
+  --state-skipped-fg: #64748B;
+  --state-skipped-bg: #F1F5F9;
+
+  /* 4 Sub-Agent Badge Colors */
+  --agent-schema: #2563EB;
+  --agent-extraction: #0D9488;
+  --agent-critic: #D97706;
+  --agent-qa: #7C3AED;
+
+  /* Element Plus Primary Override */
+  --el-color-primary: #2563EB;
+  --el-color-primary-light-3: #60A5FA;
+  --el-color-primary-light-5: #93C5FD;
+  --el-color-primary-light-7: #BFDBFE;
+  --el-color-primary-light-8: #DBEAFE;
+  --el-color-primary-light-9: #EFF6FF;
+  --el-color-primary-dark-2: #1D4ED8;
+  --el-border-color: #E2E8F0;
+  --el-bg-color-page: #F4F6FA;
+  --el-text-color-primary: #0F172A;
+  --el-text-color-regular: #334155;
+  --el-text-color-secondary: #64748B;
+  --el-border-radius-base: 8px;
+
+  --kg-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --kg-shadow-md: 0 6px 20px rgba(15, 23, 42, 0.07);
+  --kg-radius-md: 10px;
+  --kg-radius-lg: 14px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--kg-bg-page);
+  color: var(--kg-text-primary);
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* G6 Micro-Dot Canvas Surface */
+.kg-canvas-surface {
+  background-color: var(--kg-bg-canvas);
+  background-image: radial-gradient(var(--kg-dot-color) 1.25px, transparent 1.25px);
+  background-size: 16px 16px;
+}
+
+.kg-card {
+  background: var(--kg-bg-card);
+  border: 1px solid var(--kg-border);
+  border-radius: var(--kg-radius-md);
+  box-shadow: var(--kg-shadow-sm);
+}
+
+.kg-mono {
+  font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.kg-highlight-mark {
+  background-color: #FEF08A;
+  color: #0F172A;
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-weight: 600;
+  box-shadow: 0 0 0 1px rgba(217, 119, 6, 0.25);
+}
+
+/* Breathing Amber Dot for Breakpoints */
+@keyframes kg-pulse-amber {
+  0% {
+    box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.65);
+    transform: scale(0.95);
+  }
+  70% {
+    box-shadow: 0 0 0 7px rgba(217, 119, 6, 0);
+    transform: scale(1.08);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(217, 119, 6, 0);
+    transform: scale(0.95);
+  }
+}
+
+.kg-pulse-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #D97706;
+  animation: kg-pulse-amber 1.8s infinite ease-in-out;
+}
+
+/* Custom thin scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #CBD5E1;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #94A3B8;
+}
